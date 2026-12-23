@@ -25,14 +25,15 @@ def main():
     c['art'][0].save(ROOT/'controls.png')
     c,r=exercise(path,[show,(110,DOWN,400,440)],disconnect=500)
     assert c['pause'] and not c.get('restart') and 1000<=r['elapsed']<=1020
-    # Software attenuation applies to new PCM buffers only.
+    # The status area is inert and playback passes the original PCM through.
     c,r=exercise(path,[show,(110,DOWN,40,440),(1750,KEY,27)])
-    samples=np.frombuffer(c['audio'],'<i2').astype('i4')
-    assert 0.85<np.max(np.abs(samples[-4096:]))/np.max(np.abs(samples[:4096]))<0.95
+    decoded=ff('-c:a','aac_fixed','-i',str(path),'-vn','-f','s16le','-')
+    assert len(c['audio'])>8192 and c['audio']==decoded[:len(c['audio'])]
+    assert len(c['reset'])==1 and not c.get('pause')
     c,r=exercise(path,[(40,DOWN,610,140),(200,DOWN,610,140),close])
     assert len(c['reset'])==2
     frame(c,1,20)
-    c,r=exercise(path,[show,(125,DOWN,500,440),(300,DOWN,302,440),close])
+    c,r=exercise(path,[show,(125,DOWN,576,440),(300,DOWN,220,440),close])
     frame(c,1,20)
     frame(c,2,0)
     storage={}
@@ -40,7 +41,6 @@ def main():
     frame(c,1,40)
     assert c['writes'][-1][1]==20500 and len(storage)==1
     assert c['pause'] and c['restart']
-    decoded=ff('-c:a','aac_fixed','-i',str(path),'-vn','-f','s16le','-')
     audio=c['audio'][c['reset'][0][1]:]
     ref_audio=decoded[20*24000*2:][:len(audio)]
     assert len(audio)>8192 and len(ref_audio)==len(audio)
@@ -84,7 +84,7 @@ def main():
         player=sha((ROOT/'SnurkPlayer.exe').read_bytes()),passed=True,
         tests=['pause','seek_forward','seek_backward','drag','mp4_picture','mp4_audio',
                'resume','restart','mtime','focus_loss','readonly','paused_seek',
-               'cancel_prompt','completion','mjpeg','xvid','volume','detach']),indent=2))
+               'cancel_prompt','completion','mjpeg','xvid','pcm_passthrough','detach']),indent=2))
     print('PASS controls, seeking and bookmarks')
 
 

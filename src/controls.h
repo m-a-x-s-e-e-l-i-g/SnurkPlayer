@@ -7,7 +7,7 @@
 #define ReleaseCapture ((U(*)(void))imports[49])
 static struct {
     U length,pos,base,target,jump,quit,paused,visible,asking,drag,preview;
-    U lastTouch,lastSave,side,lastTap,dirty,stamp,clear,volume,landing;
+    U lastTouch,lastSave,side,lastTap,dirty,stamp,clear,landing;
     U image,holding,lastProbe,bytes;
     const W *name,*path;
 } ui;
@@ -93,19 +93,14 @@ static void panelArt(U ms){
     box(12,30,376,3,PLUM);
     box(12,30,width,3,MINT);
     box(8+width,27,8,9,CREAM);
-    if(wave){
-        button(10,45,33,29,PLUM);glyph(22,52,'-',2,CREAM);
-        for(U i=0;i<10;i++)box(49+i*4,63-i,3,5+i,i<ui.volume?MINT:PLUM);
-        button(94,45,33,29,PLUM);glyph(106,52,'+',2,CREAM);
-    }else label(28,56,"NO AUDIO",1,CREAM);
-    button(133,45,42,29,PLUM);label(137,52,"-10",2,CREAM);
-    button(179,43,42,33,SUN);
+    label(22,56,ui.drag?"SEEK":ui.landing?"LOADING":ui.paused?"PAUSED":"PLAYING",1,MINT);
+    button(92,43,68,33,PLUM);label(109,52,"-10",2,CREAM);
+    button(166,43,68,33,SUN);
     if(ui.paused){
         for(U i=0;i<13;i++)box(195+i,51+i*2/3,1,17-2*(i*2/3),INK);
     }else {box(193,52,5,15,INK);box(202,52,5,15,INK);}
-    button(225,45,42,29,PLUM);label(229,52,"+10",2,CREAM);
-    label(282,56,ui.drag?"SEEK":ui.landing?"LOADING":ui.paused?"PAUSED":"PLAYING",1,MINT);
-    button(354,45,36,29,RED);cross(365,52);
+    button(240,43,68,33,PLUM);label(257,52,"+10",2,CREAM);
+    button(336,43,54,33,RED);cross(356,52);
 }
 static void dropPanel(void){
     if(ui.image){Release(ui.image);ui.image=0;}
@@ -166,15 +161,10 @@ static void pointer(U id,U x,U y){
         showControls();ui.side=0;
         if(y<404){
             ui.drag=1;ui.preview=scrub(x);SetCapture(window);
-        }else if(x>=694)ui.quit=1;
-        else if(x<262){
-            if(wave){
-                if(x<94 && ui.volume)ui.volume--;
-                else if(x>=182 && ui.volume<10)ui.volume++;
-            }
-        }else if(x<354)skipTen(0);
-        else if(x<446)ui.paused^=1;
-        else if(x<540)skipTen(1);
+        }else if(x>=666)ui.quit=1;
+        else if(x>=178 && x<326)skipTen(0);
+        else if(x>=326 && x<474)ui.paused^=1;
+        else if(x>=474 && x<622)skipTen(1);
         return;
     }
     U side=x<280?1:x>=520?2:0,now=GetTickCount();
@@ -184,7 +174,7 @@ static void pointer(U id,U x,U y){
     else showControls();
 }
 static void controlsInit(const W *path,U bytes,U length){
-    ui.length=length;ui.volume=10;
+    ui.length=length;
     ui.path=path;ui.name=path;ui.bytes=bytes;
     for(const W *p=path;*p;p++)if(*p=='\\')ui.name=p+1;
     ui.target=loadHistory(path,bytes,length);

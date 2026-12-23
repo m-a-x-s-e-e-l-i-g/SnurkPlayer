@@ -150,9 +150,6 @@ static U submit(U bytes){
         bytes-=skip;dropSamples=0;
         ((void*(*)(void*,const void*,U))imports[30])(audio[slot],(B*)audio[slot]+skip,bytes);
     }
-    if(ui.volume<10)for(U i=0;i<bytes/2;i++)
-        audio[slot][i]=(short)((int)audio[slot][i]*(int)ui.volume/10);
-
     Wave *q=queue+slot;
     q->data=(B*)audio[slot];q->size=bytes;q->flags=0;
     if(waveOutPrepareHeader(wave,q,sizeof(Wave))){q->data=0;return 0;}

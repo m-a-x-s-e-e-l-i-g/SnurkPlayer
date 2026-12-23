@@ -18,7 +18,6 @@ Launch SnurkPlayer.exe with one unquoted UTF-16 path as the Windows CE command l
 | Tap the yellow button | Pause or play. Controls stay visible during pause. |
 | Double-tap left or right | Jump back or forward ten seconds. The -10 and +10 buttons do the same. |
 | Tap or drag the timeline | Preview the time, then seek on release. Seeking while paused keeps playback paused. |
-| Tap minus or plus beside the meter | Adjust this player's audio level in ten steps. The system volume stays unchanged. |
 | Tap the red X | Close the player and return to the launching application. |
 
 Escape or Back closes the player. Space, Enter or the media play/pause key toggles playback. The arrow keys skip ten seconds. Hardware key routing depends on the head unit. The controls apply to built-in AVI and MP4 playback. If an MP4 needs the installed DirectShow fallback, touching the picture exits that limited playback mode.
