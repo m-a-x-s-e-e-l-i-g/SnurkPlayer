@@ -1,0 +1,13 @@
+set -eu
+musl=../zig-linux-x86_64-0.13.0/lib/libc/musl
+mkdir -p math
+for f in __expo2 expm1 llrint llrintf __cos __cosdf __sin __sindf __tan __tandf __rem_pio2 __rem_pio2_large __rem_pio2f __math_* *data cos cosf sin sinf tan tanf acos asin atan atan2 exp expf exp2 exp2f log log2 log10 logf log2f pow powf sqrt sqrtf fabs fabsf scalbn scalbnf floor floorf round roundf lrint lrintf rint rintf trunc truncf ceil ceilf frexp fmod copysign ldexp hypot sinh cosh tanh cbrt; do
+ for file in "$musl"/src/math/$f.c; do
+ test -f "$file" || continue
+ ./cc-ce -Dhidden= -D_GNU_SOURCE -fno-builtin -I$musl/src/internal -I$musl/arch/mips -I$musl/arch/generic -c "$file" -o math/$(basename "$file" .c).o
+ done
+done
+for file in "$musl"/src/string/{strchr,strchrnul,strcmp,strlen,strncmp,strcspn,strspn,memchr}.c "$musl"/src/stdlib/bsearch.c; do
+ ./cc-ce -Dhidden= -D_GNU_SOURCE -D__strchrnul=strchrnul -D"weak_alias(x,y)=" -fno-builtin -I$musl/src/internal -I$musl/arch/mips -I$musl/arch/generic -c "$file" -o math/$(basename "$file" .c).o
+done
+mipsel-linux-gnu-ar rcs libm-ce.a math/*.o

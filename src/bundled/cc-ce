@@ -1,0 +1,2 @@
+#!/bin/bash
+exec ../zig-linux-x86_64-0.13.0/zig cc -Xclang -target-feature -Xclang +noabicalls -target mipsel-linux-musl -march=mips2 -G0 -msoft-float -mno-abicalls -fno-pic -fno-stack-protector -fno-sanitize=all -ffunction-sections -fdata-sections -Os "$@"

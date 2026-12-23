@@ -1,0 +1,6 @@
+pefile==2024.8.26
+pyelftools==0.33
+unicorn==2.1.4
+imageio-ffmpeg==0.6.0
+numpy==2.4.4
+Pillow==12.2.0
