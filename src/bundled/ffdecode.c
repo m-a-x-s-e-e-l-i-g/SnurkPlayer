@@ -29,6 +29,12 @@ int ff_open(U audio,const char *name,const B *extra,U len){
     }
     return avcodec_open2(c,codec,NULL)>=0;
 }
+/* Short overload intervals only. Continue decoding every reference
+   picture and keep filtering keyframes to limit visible drift. */
+void ff_pressure(U busy){
+    if(ctx[0]->codec_id==AV_CODEC_ID_H264)
+        ctx[0]->skip_loop_filter=busy?AVDISCARD_NONKEY:AVDISCARD_DEFAULT;
+}
 void ff_close(void){
     for(int i=0;i<2;i++){
         av_frame_free(&decoded[i]);

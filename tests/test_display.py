@@ -25,6 +25,9 @@ def main():
         ref=play(False)
         fast=play(True)
         assert len(fast['blits'])==12
+        transfer=fast['transfer']
+        assert transfer[0]==transfer[-1] and transfer[0][3]==480
+        assert all(t[3]==320 and t[1]<transfer[0][1] for t in transfer[1:-1])
         def rgb(c):return np.frombuffer(b''.join(c['video']),'u1').astype('i2')
         w,h=fast['size']
         actual=rgb(fast).reshape(12,h,w,3)
@@ -48,6 +51,16 @@ def main():
     c,r=run(large,dib=True,long_clip=True)
     assert c['dib']==[(800,450)] and r['frames']==2
     rows.append(dict(file=large.name,frames=2))
+    # A slow display causes two drops. Simulate recovery and make sure
+    # deblocking returns to normal and the audio stream is unchanged.
+    path=fixture('pressure.mp4',rate='10',size='64x48',seconds='3',hz=22050,extra=['-g','5'])
+    nominal,_=run(path,dib=True,long_clip=True)
+    late,r=run(path,dib=True,long_clip=True,draw_ms=lambda t:260 if t<600 else 0)
+    assert [flag for _,flag in late['pressure']]==[1,0],late['pressure']
+    assert late['audio']==nominal['audio']
+    assert 20<=r['frames']<30 and max(np.diff(late['times']))<=305,r
+    print('PASS overload and recovery',late['pressure'],r['frames'],flush=True)
+    rows.append(dict(file=path.name,frames=r['frames'],pressure=late['pressure']))
     (ROOT/'display-tests.json').write_text(json.dumps(dict(
         player=sha((ROOT/'SnurkPlayer.exe').read_bytes()),passed=True,tests=rows),indent=2))
 

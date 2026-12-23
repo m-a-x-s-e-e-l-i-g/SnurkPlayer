@@ -125,7 +125,7 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         if capture is not None:
             capture.setdefault('times',[]).append(m.tick)
             capture['size']=m.size
-        m.tick+=draw_ms
+        m.tick+=draw_ms(m.tick) if callable(draw_ms) else draw_ms
     def draw():
         assert m.reg(4)==img and m.reg(5)==9
         rect=struct.unpack('<4I',m.read(m.reg(6),16))
@@ -146,12 +146,13 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         return 21
     def blit():
         height,dc,x,y,w,h,rop=struct.unpack('<7I',m.read(m.reg(29)+16,28))
-        assert dc==20 and (w,h)==m.dib_size and x==y==0 and rop==0xcc0020
+        assert dc==20 and w==m.dib_size[0] and 0<h<=m.dib_size[1] and x==y==0 and rop==0xcc0020
         log('blits',m.tick)
         if dib=='fail':return 0
-        m.size=w,h
+        m.size=m.dib_size
+        log('transfer',(w,h,m.reg(7),height))
         if capture is not None:
-            im=Image.frombytes('RGB',m.size,m.read(m.buffer,m.stride*h),'raw','BGR;16',m.stride,-1)
+            im=Image.frombytes('RGB',m.size,m.read(m.buffer,m.stride*m.dib_size[1]),'raw','BGR;16',m.stride,-1)
             log('video',im.tobytes())
         video_frame((m.reg(5),m.reg(6),m.reg(5)+m.reg(7),m.reg(6)+height))
         return 1
@@ -330,7 +331,11 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
                       51:lambda:0x80 if disconnect is None or m.tick<disconnect else 0xffffffff})
         hooks[37]=timecode
         for i in range(38,42):hooks[i]=unexpected
-    iat=json.loads((out/'player.json').read_text())['symbols']['imports']+delta
+    symbols=json.loads((out/'player.json').read_text())['symbols']
+    if callable(draw_ms):
+        pc=symbols['ff_pressure']+delta
+        m.u.hook_add(UC_HOOK_CODE,lambda cpu,pc,size,user:log('pressure',(m.tick,m.reg(4))),begin=pc,end=pc)
+    iat=symbols['imports']+delta
     for i,fn in hooks.items():m.hook(iat+i*4,fn)
     try:result=m.run(m.entry,long_clip=long_clip)
     except Exception:

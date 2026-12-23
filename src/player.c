@@ -112,29 +112,38 @@ static U draw(B *image,U bytes){
     U rect[]={400-w/2,240-h/2,400+(w+1)/2,240+(h+1)/2};
     U dc=GetDC(window);
     if(!dc)return 0;
-    /* Reserve the panel's rows for the entire draw, including captions.
-       A persistent DC must have its original clip restored before reuse. */
-    int saved=ui.visible?SaveDC(dc):0;
-    U clipped=saved && IntersectClipRect(dc,0,0,800,320)>0;
-    if(ui.clear){margins(dc,rect);ui.clear=0;}
-    U ok=0;
+    int saved=0;
+    U clipped=0,ok=0;
     if(surface.bits){
-        /* A tap can hide the panel while we wait for this frame's PTS. */
-        if(!clipped && surface.rows<video.height)
+        /* Keep the native transfer itself out of the panel. This avoids
+           scaling the bottom third even on drivers that clip after scaling. */
+        U destH=h,sourceH=video.height;
+        if(ui.visible && rect[3]>320){
+            destH=320-rect[1];
+            sourceH=(destH*video.height+h/2)/h;
+            if(!sourceH)sourceH=1;
+        }
+        /* An input event may have hidden the panel while waiting for PTS. */
+        if(surface.rows<sourceH)
             ff_rgb565(surface.bits,video.width,video.height,video.height);
-        ok=StretchBlt(dc,rect[0],rect[1],w,h,surface.dc,0,0,video.width,video.height,0xcc0020);
+        ok=StretchBlt(dc,rect[0],rect[1],w,destH,surface.dc,0,0,video.width,sourceH,0xcc0020);
+        clipped=ok && ui.visible;
         if(!ok){
             releaseSurface();
             convertFrame(image);
         }
     }
     if(!ok){
+        /* The imaging factory scales a whole bitmap. Clip its target DC. */
+        saved=ui.visible?SaveDC(dc):0;
+        clipped=saved && IntersectClipRect(dc,0,0,800,320)>0;
         U img=0;
         if(!FromBuffer(factory)(factory,image,bytes,0,&img) && img){
             ok=!Draw(img)(img,dc,rect,0);
             Release(img);
         }
     }
+    if(ui.clear){margins(dc,rect,ui.visible?320:480);ui.clear=0;}
     if(ok)subtitles(dc,ui.pos,ui.visible,rect);
     if(saved)RestoreDC(dc,saved);
     ReleaseDC(window,dc);

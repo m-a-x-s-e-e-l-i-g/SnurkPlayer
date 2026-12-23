@@ -50,7 +50,11 @@ Start with H.264 and stereo AAC-LC at 400x240. MP4 and MKV use the bundled H.264
 
 For decoded MP4, MKV and MPEG-4 AVI pictures the player requests a reusable RGB565 DIB and scales it with StretchBlt. This reduces colour precision to 16 bits. Devices that refuse the surface or the transfer use the original 24-bit CE imaging path. Motion JPEG and PNG continue to use CE imaging.
 
-With the controls visible, the player clips the picture to the upper 320 screen rows and skips colour conversion for the covered part of the DIB. The controls repaint when their content changes, including the elapsed second, seeking, touch input and window paint events. The original panel redraw remains available if the device cannot clip the drawing context.
+With the controls visible, the player transfers only the visible picture above screen row 320 and skips colour conversion for the covered part of the DIB. The controls repaint when their content changes, including the elapsed second, seeking, touch input and window paint events. The original panel redraw remains available if the device cannot clip the drawing context.
+
+Under sustained load, two late frames within half a second trigger a larger audio buffer and lighter H.264 filtering. Keyframes retain deblocking. Other frames can show more compression artefacts until the next keyframe. Normal filtering returns after 1.5 seconds without another late frame. If video stays behind, the player tries to show a picture every quarter second while catching up.
+
+The build precomputes the fixed AAC dequantization and four Kaiser-Bessel window tables to reduce startup time on CPUs with software floating point.
 
 ## Build and test
 

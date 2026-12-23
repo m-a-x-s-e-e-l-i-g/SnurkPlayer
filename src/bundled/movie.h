@@ -7,6 +7,7 @@ int ff_video(Ticks*,U,U);
 void ff_bitmap(B*,U,U);
 int ff_audio(short*,U,U);
 void ff_close(void);
+void ff_pressure(U);
 typedef struct {
     Box track,media,table,entry;
     U type,count,sample,chunks,chunk,run,runs,left,unit,stride;
@@ -383,7 +384,7 @@ static U bundledPlay(void){
     if(matroska){if(!mkvSeek())return 0;}
     else if(ui.base && !offsetVideo(ui.base,&origin))return 0;
     U initial=tracks[0].sample,presented=0;
-    U draining=0;
+    U draining=0,lastLate=0,busy=0,strikes=0;
     for(U i=initial;!draining;i++){
         if(!active())return 1;
         int r=matroska?mkvPacket(0):i==tracks[0].count?0:packet(0)?1:-1;
@@ -403,9 +404,20 @@ static U bundledPlay(void){
             previous=ms;shown++;
             if(ms<ui.base && (matroska?(!lastPacket || ms<maxVideoTime):initial+shown<tracks[0].count))continue;
             if(!presented)start=GetTickCount();
-            if(!audioUntil(ms+160))return 0;
+            if(!audioUntil(ms+(busy?320:160)))return 0;
             U grace=interval>100?100:interval<32?32:interval;
-            if(presented && (playClock()>ms+grace || ms-rendered<32))continue;
+            if(presented){
+                U late=playClock()>ms+grace;
+                if(late){
+                    if(strikes && ms-lastLate<=500 && !busy){busy=1;ff_pressure(1);}
+                    lastLate=ms;strikes=1;
+                }else if(busy && ms-lastLate>=1500){
+                    busy=0;strikes=0;ff_pressure(0);
+                }
+                /* Never let sustained stalls suppress every remaining
+                   picture. Preserve the regular frame-rate cap. */
+                if((late && ms-rendered<250) || ms-rendered<32)continue;
+            }
             convertFrame(bitmap);
             while(!(ui.paused && ui.landing) && playClock()<ms){
                 if(!active())return 1;

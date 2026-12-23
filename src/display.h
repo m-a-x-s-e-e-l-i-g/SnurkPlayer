@@ -53,9 +53,9 @@ static void convertFrame(B *bmp){
 }
 /* When a panel disappears, the incoming frame replaces everything except
    the letterbox margins. Never flash a full black frame between the two. */
-static void margins(U dc,const U *r){
-    if(r[0])PatBlt(dc,0,0,r[0],480,0x42);
-    if(r[2]<800)PatBlt(dc,r[2],0,800-r[2],480,0x42);
+static void margins(U dc,const U *r,U bottom){
+    if(r[0])PatBlt(dc,0,0,r[0],bottom,0x42);
+    if(r[2]<800)PatBlt(dc,r[2],0,800-r[2],bottom,0x42);
     if(r[1])PatBlt(dc,0,0,800,r[1],0x42);
-    if(r[3]<480)PatBlt(dc,0,r[3],800,480-r[3],0x42);
+    if(r[3]<bottom)PatBlt(dc,0,r[3],800,bottom-r[3],0x42);
 }

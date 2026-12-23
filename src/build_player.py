@@ -23,10 +23,13 @@ def link(name,script,OUT,bundled=False):
         from codecs_build import compile_decoders
         extra=['--gc-sections',*compile_decoders(OUT,zig,flags)]
         if bundled:
+            from bundled.audio_tables import generate
+            generate(OUT/'audio_tables.c')
             flags.append('-DBUNDLED_MP4')
+            subprocess.run([zig,'cc',*flags,'-c','audio_tables.c','-o','audio_tables.o'],cwd=OUT,check=True)
             subprocess.run([zig,'cc',*flags,'-c',D/'bundled/ce.c','-o','ce.o'],cwd=OUT,check=True)
-            wraps='av_log av_log_once av_vlog av_log_get_level avpriv_request_sample avpriv_report_missing_feature av_parse_time av_get_random_seed'
-            extra += ['ce.o','ffdecode.o',*['--wrap='+s for s in wraps.split()],
+            wraps='ff_kbd_window_init_fixed av_log av_log_once av_vlog av_log_get_level avpriv_request_sample avpriv_report_missing_feature av_parse_time av_get_random_seed'
+            extra += ['ce.o','ffdecode.o','audio_tables.o',*['--wrap='+s for s in wraps.split()],
                       '--start-group','libavcodec.a','libavutil.a','libm-ce.a','libcompiler_rt.a','--end-group']
     subprocess.run([zig,'cc',*flags,'-c',D/(name+'.c'),'-o',name+'.o'],cwd=OUT,check=True)
     (OUT/(name+'.ld')).write_text(script+' /DISCARD/ : { *(.MIPS.*) *(.reginfo) *(.pdr) *(.comment) *(.note*) *(.eh_frame*) *(.got*) } }')
