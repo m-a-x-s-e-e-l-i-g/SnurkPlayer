@@ -119,3 +119,17 @@ int audio_mpeg(const Byte *packet,unsigned size,unsigned tag,unsigned rate,unsig
     }
     return 1;
 }
+
+void reset_avi(void){
+    if(rgb){
+        ((void (*)(void *))imports[33])(decoder.frames_data);
+        memset(&decoder,0,sizeof(decoder));
+        memset(&bits,0,sizeof(bits));
+        rgb=NULL;
+    }
+    if(ready){
+        mad_stream_finish(&stream);
+        mad_frame_finish(&compressed);
+        ready=0;
+    }
+}

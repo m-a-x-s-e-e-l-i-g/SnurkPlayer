@@ -92,12 +92,20 @@ class VM:
     def advance(self):
         self.tick+=self.reg(4)
 
-def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False):
+def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None):
     out=OUT
     m=VM('SnurkPlayer.exe',delta,out)
     m.put(PATH,wide(r'\MD\Media\Test Clip.'+(extension or ('MP4' if graph is not None or bundled else 'avi'))))
     m.pos=0;m.data=data
     images=[];pcm=bytearray();closed=[]
+    events=list(events)
+    if storage is None:storage={}
+    m.epoch=m.audio_start=0
+    m.paused=None
+    m.last_error=0
+    m.stopping=0
+    def log(name,value):
+        if capture is not None:capture.setdefault(name,[]).append(value)
     fac=G+0x2000;img=fac+256
     m.put(fac,fac+32);m.put(img,img+32)
     m.hook(fac+40,lambda:0);m.hook(img+40,lambda:0)
@@ -105,11 +113,17 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         assert m.reg(4)==fac and m.reg(7)==0
         im=Image.open(io.BytesIO(m.read(m.reg(5),m.reg(6))))
         im.load()
-        if capture is not None:capture.setdefault('video',[]).append(im.convert('RGB').tobytes())
+        if im.size==(400,80) and m.reg(6)==96054:
+            log('art',im.convert('RGB'))
+        elif capture is not None:capture.setdefault('video',[]).append(im.convert('RGB').tobytes())
         m.size=im.size
         m.put(m.get(m.reg(29)+16),img)
     def draw():
         assert m.reg(4)==img and m.reg(5)==9
+        rect=struct.unpack('<4I',m.read(m.reg(6),16))
+        if rect in [(0,320,800,480),(0,160,800,320)]:
+            log('panels',(m.tick,rect))
+            return
         images.append(m.size)
         if capture is not None:
             capture.setdefault('times',[]).append(m.tick)
@@ -117,7 +131,7 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         m.tick+=draw_ms
     m.hook(fac+52,make);m.hook(img+56,draw)
     def seek():
-        m.pos=m.reg(5);return m.pos
+        m.pos=m.reg(5);log("seeks",m.pos);return m.pos
     def open_wave():
         fmt=m.reg(6)
         m.rate,m.align=struct.unpack_from('<I4xH',m.read(fmt+4,10))
@@ -125,10 +139,11 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         return 0
     def position():
         if clock is None:return 8
+        elapsed=(m.tick if m.paused is None else m.paused)-m.epoch
         assert m.reg(4)==8 and m.reg(6)==12
         if clock in ('milliseconds','bytes','queued'):
-            frames=min(m.tick*m.rate//1000,len(pcm)//m.align)
-            if clock=='milliseconds':kind,value=1,min(m.tick,(len(pcm)//m.align)*1000//m.rate)
+            frames=min(elapsed*m.rate//1000,(len(pcm)-m.audio_start)//m.align)
+            if clock=='milliseconds':kind,value=1,min(elapsed,((len(pcm)-m.audio_start)//m.align)*1000//m.rate)
             elif clock=='bytes':kind,value=4,frames*m.align
             else:kind,value=2,frames
         else:
@@ -139,11 +154,22 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         q=m.reg(5)
         pcm.extend(m.read(m.get(q),m.get(q+4)))
         m.put(q+16,3)
+    def message(kind,x=0,y=0):
+        m.put(m.reg(4),struct.pack('<8I',7,kind,x if kind==0x100 else 0,
+                                  (x&65535)|((y&65535)<<16),m.tick,0,0,0))
+        return 1
     def peek():
+        if events and events[0][0]<=m.tick:
+            event=events.pop(0)
+            log('events',event)
+            return message(*event[1:])
         if graph is not None and graph.get('touch') and graph.get('running'):
             m.put(m.reg(4)+4,0x201);return 1
         if stop and len(images)==2:
-            m.put(m.reg(4)+4,0x201);return 1
+            m.stopping+=1
+            if m.stopping==1:return message(0x201,400,200)
+            if m.stopping==2:return message(0x201,744,440)
+            raise AssertionError('Close button did not exit')
         return 0
     def create():
         if graph is not None:
@@ -151,8 +177,41 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         assert m.read(m.reg(4),16)==bytes.fromhex('a8bd7a322b07d3119d7b0000f81ef32e')
         m.put(m.get(m.reg(29)+16),fac)
     def opened():
-        assert m.text(m.reg(4))==m.text(PATH)
-        return 6
+        name=m.text(m.reg(4))
+        if name==m.text(PATH):
+            assert m.reg(5)==0x80000000
+            return 6
+        assert name in [r'\Storage Card3\SnurkPlayer-0.dat',r'\Storage Card3\SnurkPlayer-1.dat'],name
+        m.book=name
+        if m.reg(5)==0x40000000:
+            assert m.get(m.reg(29)+16)==2
+            if readonly:return 0xffffffff
+        elif name not in storage:
+            m.last_error=2
+            return 0xffffffff
+        return 12
+    def read():
+        if m.reg(4)!=12:return m.read_file()
+        data=storage[m.book][:m.reg(6)]
+        m.put(m.reg(5),data);m.put(m.reg(7),len(data));return 1
+    def write():
+        assert m.reg(4)==12
+        data=m.read(m.reg(5),m.reg(6))
+        storage[m.book]=data
+        log('writes',(m.tick,struct.unpack_from('<I',data,28)[0]))
+        m.put(m.reg(7),len(data));return 1
+    def modified():
+        m.put(m.reg(7),struct.pack('<Q',mtime));return 1
+    def reset():
+        m.epoch=m.tick;m.audio_start=len(pcm);m.paused=None
+        log('reset',(m.tick,len(pcm)));return 0
+    def pause():
+        m.paused=m.tick
+        log('pause',m.tick);return 0
+    def restart():
+        if m.paused is not None:
+            m.epoch+=m.tick-m.paused;m.paused=None
+        log('restart',m.tick);return 0
     m.heap=G+0x200000
     m.u.mem_map(m.heap,0x1800000)
     sizes={}
@@ -195,15 +254,17 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
     def fill():
         m.put(m.reg(4),bytes([m.reg(5)&255])*m.reg(6))
         return m.reg(4)
-    hooks={0:lambda:PATH,1:opened,2:m.read_file,3:seek,4:lambda:len(data),
-           5:lambda:closed.append(m.reg(4)),6:lambda:m.tick,7:m.advance,
+    hooks={0:lambda:PATH,1:opened,2:read,3:seek,4:lambda:len(data),
+           5:lambda:closed.append(m.reg(4)) if m.reg(4)!=12 else 1,6:lambda:m.tick,7:m.advance,
            8:lambda:7,9:lambda:1,10:lambda:9,11:lambda:1,12:peek,13:lambda:0,
-           14:lambda:1,15:lambda:7,16:lambda:m.errors.append(m.text(m.reg(5))),
-           17:open_wave,18:lambda:0,19:wave,20:lambda:0,21:lambda:0,
-           22:lambda:0,24:lambda:5,25:lambda:0,26:lambda:0,27:create,28:lambda:0,
+           14:lambda:1,15:lambda:7 if focus_until is None or m.tick<focus_until else 0,16:lambda:m.errors.append(m.text(m.reg(5))),
+           17:open_wave,18:lambda:0,19:wave,20:lambda:0,21:reset,
+           22:lambda:0,24:lambda:5,25:lambda:m.last_error,26:lambda:0,27:create,28:lambda:0,
            29:copy_bytes,30:copy_bytes,31:fill,32:allocate}
     if bundled:
-        hooks.update({33:release,34:reallocate,35:unexpected,36:lambda:0,42:position})
+        hooks.update({33:release,34:reallocate,35:unexpected,36:lambda:0,42:position,43:pause,44:restart,
+                      45:write,46:modified,47:lambda:1,48:lambda:0,49:lambda:1,50:lambda:1,
+                      51:lambda:0x80 if disconnect is None or m.tick<disconnect else 0xffffffff})
         hooks[37]=timecode
         for i in range(38,42):hooks[i]=unexpected
     iat=json.loads((out/'player.json').read_text())['symbols']['imports']+delta

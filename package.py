@@ -29,10 +29,14 @@ def package(tag):
     checks = json.loads((OUT / "compatibility.json").read_bytes())
     decoder = json.loads((OUT / "decoder-tests.json").read_bytes())
     digest = sha(exe)
+    for name in ("control-tests.json", "history-tests.json"):
+        report = json.loads((OUT / name).read_bytes())
+        if report["player"] != digest or not report["passed"] or not report["tests"]:
+            raise ValueError(f"Missing current player checks in {name}")
     if not (digest == player["sha"] == checks["player"] == decoder["sha"] and
             checks["passed"] and checks["cases"] >= 20 and decoder["truncated_rejected"]
             and decoder["touch_exit"] and len(decoder["results"]) >= 4):
-        raise ValueError("Run both test suites on the current executable")
+        raise ValueError("Run the decoder and compatibility suites on the current executable")
     sources = DIST / "SnurkPlayer-source.zip"
     with zipfile.ZipFile(sources, "w", zipfile.ZIP_DEFLATED) as z:
         for name in subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0"):
@@ -48,7 +52,7 @@ def package(tag):
     with zipfile.ZipFile(binary, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
         for name in ("SnurkPlayer.exe", "decoder-tests.json", "compatibility.json",
-                     "FFmpeg-LICENSE", "musl-COPYRIGHT"):
+                     "control-tests.json", "history-tests.json", "FFmpeg-LICENSE", "musl-COPYRIGHT"):
             z.write(OUT / name, name)
         z.writestr("player.json", json.dumps(dict(sha=digest, symbols={"imports":player["symbols"]["imports"]})))
         for name in ("LICENSE", "THIRD-PARTY.txt", "README.md"):

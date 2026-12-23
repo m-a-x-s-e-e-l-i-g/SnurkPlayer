@@ -12,7 +12,7 @@ def fixture(name,v='libx264',a='aac',rate='15',hz=44100,size='160x96',extra=(),s
 def run(path,delta=0,**options):
     capture={}
     n,pcm,ms=playback(path.read_bytes(),delta,bundled=True,extension=path.suffix[1:],capture=capture,**options)
-    return capture,dict(file=path.name,frames=n,pcm=pcm,elapsed=ms,size=capture['size'],times=capture['times'])
+    return capture,dict(file=path.name,frames=n,pcm=pcm,elapsed=ms,size=capture.get('size'),times=capture.get('times',[]))
 
 def check(path,audio='aac',delta=0):
     c,row=run(path,delta)

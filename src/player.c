@@ -1,8 +1,8 @@
-/* Standalone bench player. Built-in AVI and installed CE DirectShow for MP4. GPL-3.0. */
+/* SnurkPlayer for Windows CE MIPS. GPL-3.0. */
 #include "avi.h"
 #include "decoders.h"
 #ifdef BUNDLED_MP4
-volatile U imports[44] __attribute__((section(".data")));
+volatile U imports[52] __attribute__((section(".data")));
 #define waveOutGetPosition ((U(*)(U,U*,U))imports[42])
 #else
 volatile U imports[34];
@@ -10,7 +10,7 @@ volatile U imports[34];
 #define GetCommandLineW ((U(*)(void))imports[0])
 #define CreateFileW ((U(*)(const W*,U,U,U,U,U,U))imports[1])
 #define ReadFile ((U(*)(U,B*,U,U*,U))imports[2])
-#define SetFilePointer ((U(*)(U,U,U,U))imports[3])
+#define SetFilePointer ((U(*)(U,U,U*,U))imports[3])
 #define GetFileSize ((U(*)(U,U*))imports[4])
 #define CloseHandle ((U(*)(U))imports[5])
 #define GetTickCount ((U(*)(void))imports[6])
@@ -56,15 +56,13 @@ static U readBytes(B *dst,U n){
     U got=0;
     return ReadFile(file,dst,n,&got,0) && got==n;
 }
-static U seek(U offset){return SetFilePointer(file,offset,0,0)==offset;}
-static U active(void){
-    Msg m;
-    while(PeekMessageW(&m,0,0,0,1)){
-        if(m.id==0x201 || m.id==0x100 || m.id==0x10 || m.id==0x12)return 0;
-        DispatchMessageW(&m);
-    }
-    return GetForegroundWindow()==window;
+static U seek(U offset){
+    U high=0;
+    return SetFilePointer(file,offset,&high,0)==offset && !high;
 }
+static void store32(B *,U);
+#include "controls.h"
+static unsigned long long dropSamples;
 /* Inspect the bitstream as well as both AVI declarations. Only one 8-bit
    baseline frame, with its own Huffman tables and matching dimensions. */
 U baseline(const B *p,U n,const Video *v){
@@ -117,17 +115,26 @@ static U draw(B *image,U bytes){
     else w=h*video.width/video.height;
     U rect[]={400-w/2,240-h/2,400+(w+1)/2,240+(h+1)/2};
     U dc=GetDC(window);
+    if(dc && ui.clear){
+        ((U(*)(U,U,U,U,U,U))imports[50])(dc,0,0,800,480,0x42);
+        ui.clear=0;
+    }
     U ok=dc && !Draw(img)(img,dc,rect,0);
     if(dc)ReleaseDC(window,dc);
     Release(img);
+    if(ui.landing){
+        ui.landing=0;ui.lastTouch=GetTickCount();ui.dirty=1;
+        if(ui.paused)saveMark(ui.pos);
+    }
+    if(ok && ui.visible)paintPanel();
     return ok;
 }
 static U available(void){
     Wave *q=queue+slot;
-    U then=GetTickCount();
+    U then=GetTickCount()-start;
     if(!q->data)return 1;
     while(!(q->flags&1)){
-        if(!active() || GetTickCount()-then>1500)return 0;
+        if(!active() || (GetTickCount()-start-then>1500 && !(q->flags&1)))return 0;
         Sleep(4);
     }
     if(waveOutUnprepareHeader(wave,q,sizeof(Wave)))return 0;
@@ -135,6 +142,17 @@ static U available(void){
     return 1;
 }
 static U submit(U bytes){
+    if(dropSamples){
+        U stride=video.channels*2;
+        U count=bytes/stride;
+        if(dropSamples>=count){dropSamples-=count;return 1;}
+        U skip=(U)dropSamples*stride;
+        bytes-=skip;dropSamples=0;
+        ((void*(*)(void*,const void*,U))imports[30])(audio[slot],(B*)audio[slot]+skip,bytes);
+    }
+    if(ui.volume<10)for(U i=0;i<bytes/2;i++)
+        audio[slot][i]=(short)((int)audio[slot][i]*(int)ui.volume/10);
+
     Wave *q=queue+slot;
     q->data=(B*)audio[slot];q->size=bytes;q->flags=0;
     if(waveOutPrepareHeader(wave,q,sizeof(Wave))){q->data=0;return 0;}
@@ -198,25 +216,77 @@ static int aviPictures(U size,U *ms,U *us,U *pictures){
         int result=ff_video(&pts,video.width,video.height);
         if(!result)return 1;
         if(result<0 || ++*pictures>video.frames)return 0;
-        if(*pictures==1 || GetTickCount()-start<*ms+100){
-            ff_bitmap(bitmap+54,video.width,video.height);
-            while(GetTickCount()-start<*ms){
-                if(!active())return -1;
-                Sleep(3);
+        if(*ms>=ui.base || *pictures==video.frames){
+            if(ui.landing)start=GetTickCount()-ui.base;
+            if(ui.landing || GetTickCount()-start<*ms+100){
+                ff_bitmap(bitmap+54,video.width,video.height);
+                while(!(ui.paused && ui.landing) && GetTickCount()-start<*ms){
+                    if(!active())return -1;
+                    Sleep(3);
+                }
+                ui.pos=*ms;
+                if(!draw(bitmap,le32(bitmap+2)))return 0;
             }
-            if(!draw(bitmap,le32(bitmap+2)))return 0;
         }
         *us+=video.usec;*ms+=*us/1000;*us%=1000;
     }
 }
 #endif
+/* Classic RIFF idx1, offsets relative to the 'movi' FourCC. A missing
+   index, an unknown layout or a dependent frame falls back to preroll. */
+static void aviAnchor(U *pos,U *frameNo,U *ms,U *us){
+    if(!ui.base || video.audio==MP2 || video.audio==MP3)return;
+    U at=video.end+(video.end&1),bytes=ui.bytes;
+    B h[12];
+    if(at>=bytes || bytes-at<8 || !seek(at) || !readBytes(h,8) ||
+       le32(h)!=ID('i','d','x','1'))return;
+    U left=le32(h+4);
+    if((left&15) || left>bytes-at-8)return;
+    U best=0,bestFrame=0,bestSize=0,number=0;
+    unsigned long long audioCount=0,bestAudio=0;
+    U wanted=(U)((unsigned long long)ui.base*1000/video.usec);
+    while(left && number<=wanted){
+        U n=left>65536?65536:left;
+        if(!active() || !readBytes(frame,n))return;
+        left-=n;
+        for(U j=0;j<n && number<=wanted;j+=16){
+            const B *row=frame+j;
+            U tag=le32(row),size=le32(row+12),offset=le32(row+8);
+            if(tag==ID('0','1','w','b')){
+                if(!video.channels || !video.bits)return;
+                U stride=video.channels*(video.bits/8);
+                if(size%stride)return;
+                audioCount+=size/stride;
+            }else if(tag==ID('0','0','d','c') || tag==ID('0','0','d','b')){
+                if(offset<4 || offset-4>=video.end-video.start)return;
+                if((le32(row+4)&16) && size>=4 && audioCount<=dropSamples){
+                    best=video.start+(offset-4);bestFrame=number;bestSize=size;bestAudio=audioCount;
+                }
+                number++;
+            }else return;
+        }
+    }
+    if(!best || bestFrame>=video.frames || video.end-best<12 ||
+       !seek(best) || !readBytes(h,12) || le32(h+4)!=bestSize ||
+       (le32(h)!=ID('0','0','d','c') && le32(h)!=ID('0','0','d','b')))return;
+    if(mpeg4Avi(video.codec) && le32(h+8)!=ID(0,0,1,0xb0))return;
+    if(video.codec==MPG1 && le32(h+8)!=ID(0,0,1,0xb3))return;
+    *pos=best;*frameNo=bestFrame;
+    unsigned long long time=(unsigned long long)bestFrame*video.usec;
+    *ms=(U)(time/1000);*us=(U)(time%1000);
+    dropSamples-=bestAudio;
+}
 static U play(void){
     U pos=video.start,ms=0,us=0,frames=0;
 #ifdef BUNDLED_MP4
     U pictures=0;
 #endif
+    dropSamples=(unsigned long long)ui.base*video.hz/1000;
+    aviAnchor(&pos,&frames,&ms,&us);
+    pictures=frames;
+    if(ui.quit || ui.jump)return 1;
     if(!seek(pos))return 0;
-    start=GetTickCount();
+    start=GetTickCount()-ui.base;
     while(pos<video.end){
         B h[8];
         if(!active())return 1;
@@ -237,6 +307,11 @@ static U play(void){
                 continue;
             }
 #endif
+            if(ms<ui.base && frames<video.frames && video.codec!=MPG1){
+                us+=video.usec;ms+=us/1000;us%=1000;
+                if(!seek(pos))return 0;
+                continue;
+            }
             B *image=frame;
             if(size){
                 if(!readBytes(frame,size))return 0;
@@ -244,11 +319,20 @@ static U play(void){
                 if(video.codec==MPNG && !png(frame,size))return 0;
                 if(video.codec==MPG1 && !video_mpeg1(frame,size,video.width,video.height,&image))return 0;
             }else if(frames==1)return 0;
-            while(GetTickCount()-start<ms){
+            if(ms<ui.base && frames<video.frames){
+                us+=video.usec;ms+=us/1000;us%=1000;
+                if((size&1) && !readBytes(h,1))return 0;
+                continue;
+            }
+            if(ui.landing)start=GetTickCount()-ui.base;
+            while(!(ui.paused && ui.landing) && GetTickCount()-start<ms){
                 if(!active())return 1;
                 Sleep(3);
             }
-            if(size && (frames==1 || GetTickCount()-start<ms+100) && !draw(image,size))return 0;
+            if(size && (ui.landing || GetTickCount()-start<ms+100)){
+                ui.pos=ms;
+                if(!draw(image,size))return 0;
+            }
             us+=video.usec;ms+=us/1000;us%=1000;
         }else if(tag==ID('0','1','w','b')){
             if(!sound(size))return 0;
@@ -286,7 +370,7 @@ int entry(void){
     file=CreateFileW(path,0x80000000u,1,0,3,0x80,0);
     if(file==~0u)goto done;
     U total=GetFileSize(file,&high),n=total<PREFIX?total:PREFIX;
-    if(high || total>0x7fffffffu || !readBytes(frame,n))goto done;
+    if(high || total==~0u || !readBytes(frame,n))goto done;
     if(mp4){
         if(!mp4Signature(frame,n) || !mp4Movie(total))goto done;
         error=L"Cannot initialize MP4 playback.";
@@ -308,19 +392,50 @@ int entry(void){
         WaveFmt fmt={1,video.channels,video.hz,video.hz*2*video.channels,video.channels*2,16,0};
         if(waveOutOpen(&wave,~0u,&fmt,0,0,0))goto done;
     }
-    /* A black static popup, never topmost. Any touch, key or loss of focus exits. */
+    /* A foreground popup yields to the native camera, calls and other apps. */
     window=CreateWindowExW(0,L"STATIC",L"",0x90000104u,0,0,800,480,0,0,0,0);
     if(window){
         SetForegroundWindow(window);
-#ifdef BUNDLED_MP4
-        if(native){
-            error=L"Cannot decode this MP4. Try H.264 at 400x240 with AAC-LC or MP3 audio.";
-            ok=bundledPlay();
-        }else
-#endif
-        ok=mp4?playMP4(path,&error):play();
+        if(mp4 && !native){
+            ok=playMP4(path,&error);
+            goto done;
+        }
+        unsigned long long length=mp4?duration:(unsigned long long)video.frames*video.usec/1000;
+        if(!length || length>86400000)goto done;
+        controlsInit(path,total,(U)length);
+        if(ui.asking && !active()){ok=1;goto done;}
+        if(native)error=L"Cannot decode this MP4. Try H.264 at 400x240 with AAC-LC or MP3 audio.";
+        for(;;){
+            ui.jump=0;
+            ui.base=ui.target;ui.landing=1;
+            if(ui.visible){ui.dirty=1;paintPanel();}
+            ok=native?bundledPlay():play();
+            if(ui.quit || (!ok && detached())){ui.quit=1;ok=1;break;}
+            if(!ui.jump)break;
+            if(wave){
+                if(waveOutReset(wave)){ok=0;break;}
+                for(U i=0;i<24;i++)if(queue[i].data){
+                    if(waveOutUnprepareHeader(wave,queue+i,sizeof(Wave))){ok=0;goto done;}
+                    queue[i].data=0;
+                }
+                slot=0;
+                if(ui.paused?waveOutPause(wave):(ui.holding && waveOutRestart(wave))){
+                    ok=0;break;
+                }
+            }
+            ui.holding=ui.paused;
+            if(native || mpeg4Avi(video.codec)){
+                ff_close();
+                if(native?!bundledOpen():!ff_open(0,"mpeg4",0,0)){ok=0;break;}
+            }
+            if(!native){reset_avi();pending=bank=0;}
+        }
+        if(ok && !ui.quit)saveMark(0);
+        else if(!ui.landing && !ui.asking)saveMark(ui.pos);
     }
 done:
+    if(ui.drag)ReleaseCapture();
+    dropPanel();
 #ifdef BUNDLED_MP4
     if(native || mpeg4Avi(video.codec))ff_close();
 #endif

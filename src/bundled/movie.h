@@ -31,6 +31,7 @@ static U rows(Box parent,U tag,U stride,const B **p,U *count){
     return *count && *count<=(b.size-8)/stride;
 }
 static U indexTrack(Track *t){
+    t->sample=t->chunk=t->run=t->left=t->pos=0;
     Box b;
     if(!child(t->table,ID('s','t','s','z'),&b) || b.size<12 || be32(b.p))return 0;
     t->count=be32(b.p+8);t->unit=be32(b.p+4);t->sizes=b.p+12;
@@ -177,6 +178,8 @@ static U prepareBitmap(void){
     return 1;
 }
 static U bundledOpen(void){
+    dts=0;skipAudio=0;
+    decodeTime=(Timing){0};composition=(Timing){0};
     Track *v=tracks;
     Box mdhd,codec,b;
     if(multipleMedia || !indexTrack(v) ||
@@ -207,7 +210,7 @@ static U bundledOpen(void){
         else return 0;
     }else if(!child(extra,ID('a','v','c','C'),&codec) || codec.size<7 || codec.p[0]!=1)return 0;
     if(!ff_open(0,name,codec.p,codec.size) || (tracks[1].type && !openAudio(tracks+1)))return 0;
-    return prepareBitmap();
+    return bitmap || prepareBitmap();
 }
 static U queued,rem;
 static short pcm[16384*2];
@@ -234,8 +237,9 @@ static U audioUntil(U ms){
 }
 /* Prefer the sound driver's played samples. Fall back to an anchored timer
    if CE has no position counter, the counter stalls or audio finishes early. */
+static U clockLast,clockAnchor,clockValid;
 static U playClock(void){
-    static U last,anchor,havePosition;
+    U last=clockLast,anchor=clockAnchor,havePosition=clockValid;
     U now=GetTickCount()-start;
     if(wave){
         U time[3]={2,0,0};
@@ -244,8 +248,8 @@ static U playClock(void){
             if(time[0]==4)pos/=video.channels*2;
             if(time[0]==2 || time[0]==4)pos=(U)((Ticks)pos*1000/video.hz);
             else if(time[0]!=1)pos=~0u;
-            if(pos<=queued && (!havePosition || pos>last)){
-                last=pos;anchor=now;havePosition=1;
+            if(pos<=queued-ui.base && (!havePosition || pos+ui.base>last)){
+                clockLast=last=pos+ui.base;clockAnchor=anchor=now;clockValid=havePosition=1;
             }
         }
         if(havePosition){
@@ -253,12 +257,106 @@ static U playClock(void){
             return last+(now-anchor);
         }
     }
-    return now;
+    return now+ui.base;
+}
+/* Seek through sample tables in RAM. No USB reads for skipped MP4 packets.
+   Start at a sync sample, then decode reference pictures without presenting. */
+static U locate(Track *t,U sample){
+    if(sample>=t->count)return 0;
+    for(U r=0;r<t->runs;r++){
+        const B *row=t->map+r*12;
+        U begin=be32(row),end=r+1<t->runs?be32(row+12):t->chunks+1;
+        U per=be32(row+4),span=(end-begin)*per;
+        if(sample>=span){sample-=span;t->sample+=span;continue;}
+        t->run=r;
+        t->chunk=begin+sample/per;
+        t->pos=be32(t->offsets+(t->chunk-1)*4);
+        t->sample+=sample;
+        U inner=sample%per;
+        t->left=per-inner;
+        for(U j=t->sample-inner;j<t->sample;j++){
+            U size=t->unit?t->unit:be32(t->sizes+4*j);
+            if(t->pos>mediaEnd || size>mediaEnd-t->pos)return 0;
+            t->pos+=size;
+        }
+        return 1;
+    }
+    return 0;
+}
+static U offsetAudio(U ms){
+    Track *t=tracks+1;
+    if(!t->type)return 1;
+    Box mdhd;
+    const B *p;
+    U rowsCount;
+    if(!child(t->media,ID('m','d','h','d'),&mdhd) || mdhd.size<20 || be32(mdhd.p)
+       || be32(mdhd.p+12)!=video.hz || !rows(t->table,ID('s','t','t','s'),8,&p,&rowsCount))return 0;
+    Ticks desired=(Ticks)ms*video.hz/1000+skipAudio;
+    U sample=0;
+    /* Include warm-up packets for audio filters and MP3 bit reservoirs. */
+    Ticks preroll=desired>16384?desired-16384:0;
+    for(U i=0;i<rowsCount;i++,p+=8){
+        U n=be32(p),step=be32(p+4);
+        if(!n || n>t->count-sample || !step || step>16384)return 0;
+        U skip=preroll/step<n?(U)(preroll/step):n;
+        sample+=skip;
+        desired-=(Ticks)skip*step;
+        preroll-=(Ticks)skip*step;
+        if(skip<n)break;
+    }
+    if(sample==t->count){t->sample=sample;return 1;}
+    skipAudio=(U)desired;
+    return locate(t,sample);
+}
+static U offsetVideo(U ms,Ticks *origin){
+    Track *v=tracks;
+    Timing ct=composition;
+    U off=advance(&ct);
+    *origin=signedOffsets?(int)off:(Ticks)off;
+    Ticks goal=(Ticks)ms*scale/1000,at=0;
+    U sample=0;
+    for(const B *p=decodeTime.p;sample<v->count;p+=8){
+        U count=be32(p),step=be32(p+4);
+        Ticks n=(goal-at)/step;
+        if(n<count){sample+=(U)n;break;}
+        sample+=count;at+=(Ticks)count*step;
+    }
+    if(sample==v->count)sample--;
+    Box sync;
+    if(child(v->table,ID('s','t','s','s'),&sync)){
+        if(sync.size<8 || be32(sync.p))return 0;
+        U n=be32(sync.p+4),prev=0;
+        if(!n || n>(sync.size-8)/4)return 0;
+        for(U j=0;j<n;j++){
+            U key=be32(sync.p+8+j*4);
+            if(key<=prev || key>v->count)return 0;
+            if(key>sample+1)break;
+            prev=key;
+        }
+        sample=prev?prev-1:0;
+    }else sample=0;
+    Timing *tables[]={&decodeTime,&composition};
+    for(U i=0;i<2;i++){
+        Timing *t=tables[i];
+        if(!t->p)continue;
+        U remaining=sample;
+        while(remaining){
+            U count=be32(t->p);
+            U used=count<remaining?count:remaining;
+            t->value=be32(t->p+4);t->left=count-used;t->p+=8;
+            if(!i)dts+=(Ticks)used*t->value;
+            remaining-=used;
+        }
+    }
+    return locate(v,sample) && offsetAudio(ms);
 }
 static U bundledPlay(void){
     U shown=0,previous=0,rendered=0;
     Ticks origin=0;
-    for(U i=0;i<=tracks[0].count;i++){
+    queued=ui.base;rem=clockLast=clockAnchor=clockValid=0;
+    if(ui.base && !offsetVideo(ui.base,&origin))return 0;
+    U initial=tracks[0].sample,presented=0;
+    for(U i=initial;i<=tracks[0].count;i++){
         if(!active())return 1;
         if(i==tracks[0].count?!ff_send(0,0,0,0):!packet(0))return 0;
         for(;;){
@@ -266,25 +364,28 @@ static U bundledPlay(void){
             int got=ff_video(&pts,srcWidth,srcHeight);
             if(got<0)return 0;
             if(!got)break;
-            if(!shown){origin=pts;start=GetTickCount();}
+            if(!shown && !ui.base)origin=pts;
             if(pts<origin || pts-origin>(Ticks)scale*86400)return 0;
             U ms=(U)((pts-origin)*1000/scale);
             if(ms<previous)return 0;
             U interval=ms-previous;
             previous=ms;shown++;
+            if(ms<ui.base && initial+shown<tracks[0].count)continue;
+            if(!presented)start=GetTickCount();
             if(!audioUntil(ms+160))return 0;
             U grace=interval>100?100:interval<32?32:interval;
-            if(shown>1 && (playClock()>ms+grace || ms-rendered<32))continue;
+            if(presented && (playClock()>ms+grace || ms-rendered<32))continue;
             ff_bitmap(bitmap+54,video.width,video.height);
-            while(playClock()<ms){
+            while(!(ui.paused && ui.landing) && playClock()<ms){
                 if(!active())return 1;
                 Sleep(3);
             }
+            ui.pos=ms;presented=1;
             if(!draw(bitmap,le32(bitmap+2)))return 0;
             rendered=ms;
         }
     }
     if(!audioUntil(duration))return 0;
     while(playClock()<duration && active())Sleep(4);
-    return shown==tracks[0].count;
+    return presented && initial+shown==tracks[0].count;
 }

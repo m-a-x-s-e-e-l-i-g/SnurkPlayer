@@ -94,7 +94,7 @@ static U header(const B *p,U n,Video *v){
 }
 #define PREFIX 16384
 U inspect(const B *p,U n,U total,Video *v){
-    if(n<12 || total<n || total>0x7fffffffu || le32(p)!=ID('R','I','F','F') ||
+    if(n<12 || total<n || le32(p)!=ID('R','I','F','F') ||
        le32(p+8)!=ID('A','V','I',' ') || le32(p+4)!=total-8)return 0;
     U seen=0;
     v->hz=v->channels=v->audio=v->bits=0;

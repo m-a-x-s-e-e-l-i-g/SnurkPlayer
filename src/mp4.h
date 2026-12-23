@@ -68,7 +68,7 @@ static U mp4Movie(U total){
         U len=be32(h),type=le32(h+4);
         if(len<8 || len>total-pos || type==ID('m','o','o','f'))return 0;
         if(type==ID('m','o','o','v')){
-            if(index || len>4*1024*1024)return 0;
+            if(index || len>8*1024*1024)return 0;
             index=pos+8;bytes=len-8;
         }
         if(type==ID('m','d','a','t') && len>8)data=1;
