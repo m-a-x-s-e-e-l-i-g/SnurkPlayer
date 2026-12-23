@@ -92,7 +92,7 @@ class VM:
     def advance(self):
         self.tick+=self.reg(4)
 
-def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None,srt=None):
+def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None,srt=None,dib=False,clip=True):
     out=OUT
     m=VM('SnurkPlayer.exe',delta,out)
     m.put(PATH,wide(r'\MD\Media\Test Clip.'+(extension or ('MP4' if graph is not None or bundled else 'avi'))))
@@ -118,17 +118,54 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         elif capture is not None:capture.setdefault('video',[]).append(im.convert('RGB').tobytes())
         m.size=im.size
         m.put(m.get(m.reg(29)+16),img)
-    def draw():
-        assert m.reg(4)==img and m.reg(5)==9
-        rect=struct.unpack('<4I',m.read(m.reg(6),16))
-        if rect in [(0,320,800,480),(0,160,800,320)]:
-            log('panels',(m.tick,rect))
-            return
+    m.clip=480
+    def video_frame(rect):
         images.append(m.size)
+        log('bottom',min(rect[3],m.clip))
         if capture is not None:
             capture.setdefault('times',[]).append(m.tick)
             capture['size']=m.size
         m.tick+=draw_ms
+    def draw():
+        assert m.reg(4)==img and m.reg(5)==9
+        rect=struct.unpack('<4I',m.read(m.reg(6),16))
+        if rect in [(0,320,800,480),(0,160,800,320)]:
+            assert m.clip==480
+            log('panels',(m.tick,rect))
+            return
+        video_frame(rect)
+    def create_dib():
+        info=m.read(m.reg(5),52)
+        size,w,h,format_,mode,*fields=struct.unpack('<13I',info)
+        assert size==40 and format_==0x100001 and mode==3 and fields[-3:]==[0xf800,0x7e0,0x1f]
+        log('dib', (w,h))
+        m.dib_size=w,h
+        m.stride=(2*w+3)&~3
+        m.buffer=allocate(m.stride*h)
+        m.put(m.reg(7),m.buffer)
+        return 21
+    def blit():
+        height,dc,x,y,w,h,rop=struct.unpack('<7I',m.read(m.reg(29)+16,28))
+        assert dc==20 and (w,h)==m.dib_size and x==y==0 and rop==0xcc0020
+        log('blits',m.tick)
+        if dib=='fail':return 0
+        m.size=w,h
+        if capture is not None:
+            im=Image.frombytes('RGB',m.size,m.read(m.buffer,m.stride*h),'raw','BGR;16',m.stride,-1)
+            log('video',im.tobytes())
+        video_frame((m.reg(5),m.reg(6),m.reg(5)+m.reg(7),m.reg(6)+height))
+        return 1
+    def intersect():
+        assert m.reg(4)==9 and m.reg(5)==m.reg(6)==0 and m.reg(7)==800
+        m.clip=m.get(m.reg(29)+16)
+        assert m.clip==320
+        return 2
+    def restore():
+        m.clip=480
+        return 1
+    def fill_rect():
+        log('clears',(m.reg(5),m.reg(6),m.reg(7),m.get(m.reg(29)+16)))
+        return 1
     m.hook(fac+52,make);m.hook(img+56,draw)
     def seek():
         m.pos=m.reg(5)+(m.get(m.reg(6))<<32 if m.reg(6) else 0)
@@ -143,6 +180,8 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         h=32*(text.count('\n')+1)
         if m.get(m.reg(29)+16)&0x400:
             m.put(m.reg(7)+12,h)
+            log('measurements',(m.tick,text))
+        elif m.color==0xffffff:
             log('captions',(m.tick,text))
         return h
     def open_wave():
@@ -283,9 +322,11 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
            29:copy_bytes,30:copy_bytes,31:fill,32:allocate}
     if bundled:
         hooks.update({33:release,34:reallocate,35:unexpected,36:lambda:0,42:position,43:pause,44:restart,
-                      45:write,46:modified,47:lambda:1,48:lambda:0,49:lambda:1,50:lambda:1,
-                      52:lambda:18,53:lambda:1,54:draw_text,55:lambda:19,56:lambda:2,
-                      57:lambda:0,58:lambda:setattr(m,"last_error",m.reg(4)),
+                      45:write,46:modified,47:lambda:1,48:lambda:0,49:lambda:1,50:fill_rect,
+                      59:create_dib,60:lambda:20 if dib else 0,61:lambda:log('drop_dc',m.reg(4)) or 1,
+                      62:blit,63:intersect,64:lambda:1 if clip else 0,65:restore,
+                      52:lambda:18,53:lambda:log('drop_obj',m.reg(4)) or 1,54:draw_text,55:lambda:19,56:lambda:2,
+                      57:lambda:setattr(m,'color',m.reg(5)) or 0,58:lambda:setattr(m,"last_error",m.reg(4)),
                       51:lambda:0x80 if disconnect is None or m.tick<disconnect else 0xffffffff})
         hooks[37]=timecode
         for i in range(38,42):hooks[i]=unexpected

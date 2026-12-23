@@ -46,6 +46,12 @@ Start with H.264 and stereo AAC-LC at 400x240. MP4 and MKV use the bundled H.264
 - AVI is limited to one classic RIFF. Files without a usable idx1 index or safe restart points can take longer to seek.
 - Two shared 32 KiB buffers combine small reads for MP4 and MKV. Larger packets go directly to the decoder input buffer.
 
+## Display
+
+For decoded MP4, MKV and MPEG-4 AVI pictures the player requests a reusable RGB565 DIB and scales it with StretchBlt. This reduces colour precision to 16 bits. Devices that refuse the surface or the transfer use the original 24-bit CE imaging path. Motion JPEG and PNG continue to use CE imaging.
+
+With the controls visible, the player clips the picture to the upper 320 screen rows and skips colour conversion for the covered part of the DIB. The controls repaint when their content changes, including the elapsed second, seeking, touch input and window paint events. The original panel redraw remains available if the device cannot clip the drawing context.
+
 ## Build and test
 
 On x86-64 Ubuntu with Python 3.12, curl, xz, make, gcc and binutils-mipsel-linux-gnu, use a Python virtual environment and run the following from the repository root.
@@ -58,12 +64,13 @@ On x86-64 Ubuntu with Python 3.12, curl, xz, make, gcc and binutils-mipsel-linux
     python tests/test_controls.py
     python tests/test_history.py
     python tests/test_media.py
+    python tests/test_display.py
 
 The result is build/out/SnurkPlayer.exe. The tests execute MIPS instructions under Unicorn with simulated CE APIs. They compare decoded pictures and PCM samples with desktop FFmpeg. They cannot establish real-time performance. The toolchain may warn about differing ABI flags in the Zig runtime.
 
 ## Releases
 
-A version tag such as v0.1.0-alpha.1 triggers a tested prerelease. A plain version such as v0.1.0 triggers a stable release. Each includes the Windows CE executable, the matching sources and dependency archives, and checksums. To package locally, run python package.py v0.1.0-alpha.1 after all five test suites in a clean Git checkout.
+A version tag such as v0.1.0-alpha.1 triggers a tested prerelease. A plain version such as v0.1.0 triggers a stable release. Each includes the Windows CE executable, the matching sources and dependency archives, and checksums. To package locally, run python package.py v0.1.0-alpha.1 after all six test suites in a clean Git checkout.
 
 ## License
 

@@ -2,7 +2,7 @@
 #include "avi.h"
 #include "decoders.h"
 #ifdef BUNDLED_MP4
-volatile U imports[60] __attribute__((section(".data")));
+volatile U imports[67] __attribute__((section(".data")));
 #define waveOutGetPosition ((U(*)(U,U*,U))imports[42])
 #else
 volatile U imports[34];
@@ -94,6 +94,7 @@ static U png(const B *p,U n){
 static void store32(B *p,U x){
     p[0]=x;p[1]=x>>8;p[2]=x>>16;p[3]=x>>24;
 }
+#include "display.h"
 static U draw(B *image,U bytes){
     if(video.codec==MPG1){
         /* Reuse the CE bitmap renderer. The reference frames remain in YCbCr. */
@@ -105,26 +106,43 @@ static U draw(B *image,U bytes){
         image[26]=1;image[28]=24;store32(image+34,bytes-54);
         mpeg_bgr(image+bytes-row,row);
     }
-    U img=0;
-    if(FromBuffer(factory)(factory,image,bytes,0,&img) || !img)return 0;
     U w=800,h=480;
     if(video.width*h>video.height*w)h=w*video.height/video.width;
     else w=h*video.width/video.height;
     U rect[]={400-w/2,240-h/2,400+(w+1)/2,240+(h+1)/2};
     U dc=GetDC(window);
-    if(dc && ui.clear){
-        ((U(*)(U,U,U,U,U,U))imports[50])(dc,0,0,800,480,0x42);
-        ui.clear=0;
+    if(!dc)return 0;
+    /* Reserve the panel's rows for the entire draw, including captions.
+       A persistent DC must have its original clip restored before reuse. */
+    int saved=ui.visible?SaveDC(dc):0;
+    U clipped=saved && IntersectClipRect(dc,0,0,800,320)>0;
+    if(ui.clear){margins(dc,rect);ui.clear=0;}
+    U ok=0;
+    if(surface.bits){
+        /* A tap can hide the panel while we wait for this frame's PTS. */
+        if(!clipped && surface.rows<video.height)
+            ff_rgb565(surface.bits,video.width,video.height,video.height);
+        ok=StretchBlt(dc,rect[0],rect[1],w,h,surface.dc,0,0,video.width,video.height,0xcc0020);
+        if(!ok){
+            releaseSurface();
+            convertFrame(image);
+        }
     }
-    U ok=dc && !Draw(img)(img,dc,rect,0);
+    if(!ok){
+        U img=0;
+        if(!FromBuffer(factory)(factory,image,bytes,0,&img) && img){
+            ok=!Draw(img)(img,dc,rect,0);
+            Release(img);
+        }
+    }
     if(ok)subtitles(dc,ui.pos,ui.visible,rect);
-    if(dc)ReleaseDC(window,dc);
-    Release(img);
+    if(saved)RestoreDC(dc,saved);
+    ReleaseDC(window,dc);
     if(ui.landing){
         ui.landing=0;ui.lastTouch=GetTickCount();ui.dirty=1;
         if(ui.paused)saveMark(ui.pos);
     }
-    if(ok && ui.visible)paintPanel();
+    if(ok && ui.visible && (!clipped || ui.dirty || ui.pos/1000!=ui.stamp))paintPanel();
     return ok;
 }
 static U available(void){
@@ -215,7 +233,7 @@ static int aviPictures(U size,U *ms,U *us,U *pictures){
         if(*ms>=ui.base || *pictures==video.frames){
             if(ui.landing)start=GetTickCount()-ui.base;
             if(ui.landing || GetTickCount()-start<*ms+100){
-                ff_bitmap(bitmap+54,video.width,video.height);
+                convertFrame(bitmap);
                 while(!(ui.paused && ui.landing) && GetTickCount()-start<*ms){
                     if(!active())return -1;
                     Sleep(3);
@@ -406,6 +424,7 @@ int entry(void){
         }
         unsigned long long length=native?duration:(unsigned long long)video.frames*video.usec/1000;
         if(!length || length>86400000)goto done;
+        if(native || mpeg4Avi(video.codec))initSurface();
         loadSubs(path);
         controlsInit(path,total,(U)length);
         if(ui.asking && !active()){ok=1;goto done;}
@@ -447,6 +466,7 @@ int entry(void){
     }
 done:
     if(ui.drag)ReleaseCapture();
+    releaseSurface();
     dropPanel();
     if(subs.font)DeleteObject(subs.font);
 #ifdef BUNDLED_MP4

@@ -406,7 +406,7 @@ static U bundledPlay(void){
             if(!audioUntil(ms+160))return 0;
             U grace=interval>100?100:interval<32?32:interval;
             if(presented && (playClock()>ms+grace || ms-rendered<32))continue;
-            ff_bitmap(bitmap+54,video.width,video.height);
+            convertFrame(bitmap);
             while(!(ui.paused && ui.landing) && playClock()<ms){
                 if(!active())return 1;
                 Sleep(3);

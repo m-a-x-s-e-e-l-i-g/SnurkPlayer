@@ -29,7 +29,7 @@ def package(tag):
     checks = json.loads((OUT / "compatibility.json").read_bytes())
     decoder = json.loads((OUT / "decoder-tests.json").read_bytes())
     digest = sha(exe)
-    for name in ("control-tests.json", "history-tests.json", "media-tests.json"):
+    for name in ("control-tests.json", "history-tests.json", "media-tests.json", "display-tests.json"):
         report = json.loads((OUT / name).read_bytes())
         if report["player"] != digest or not report["passed"] or not report["tests"]:
             raise ValueError(f"Missing current player checks in {name}")
@@ -52,7 +52,7 @@ def package(tag):
     with zipfile.ZipFile(binary, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
         for name in ("SnurkPlayer.exe", "decoder-tests.json", "compatibility.json",
-                     "control-tests.json", "history-tests.json", "media-tests.json", "FFmpeg-LICENSE", "musl-COPYRIGHT"):
+                     "control-tests.json", "history-tests.json", "media-tests.json", "display-tests.json", "FFmpeg-LICENSE", "musl-COPYRIGHT"):
             z.write(OUT / name, name)
         z.writestr("player.json", json.dumps(dict(sha=digest, symbols={"imports":player["symbols"]["imports"]})))
         for name in ("LICENSE", "THIRD-PARTY.txt", "README.md"):

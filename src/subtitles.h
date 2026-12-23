@@ -9,6 +9,7 @@ typedef struct {U start,end,at,len;} Cue;
 static struct {
     B *data;Cue *cues;
     U count,enabled,font,last;
+    int height;
     W line[385];
 } subs;
 static U parseTime(const B *p,U *out){
@@ -103,15 +104,18 @@ static void subtitles(U dc,U ms,U controls,const U *area){
         if(subs.cues[mid].start<=ms)lo=mid+1;else hi=mid;
     }
     if(!lo || ms>=subs.cues[lo-1].end)return;
-    if(subs.last!=lo){decodeCue(subs.cues+lo-1);subs.last=lo;}
+    if(subs.last!=lo){decodeCue(subs.cues+lo-1);subs.last=lo;subs.height=0;}
     int bottom=controls && area[3]>315?315:(int)area[3]-10;
     if(bottom<(int)area[1]+32 || area[2]-area[0]<64)return;
     U old=subs.font?SelectObject(dc,subs.font):0;
     U mode=SetBkMode(dc,1),color=SetTextColor(dc,0);
     int l=area[0]+12,r=area[2]-12,measure[]={l,0,r,0};
     U style=1|0x10|0x800; /* centred, word wrap, literal ampersands */
-    DrawTextW(dc,subs.line,-1,measure,style|0x400);
-    int h=measure[3];
+    if(!subs.height){
+        DrawTextW(dc,subs.line,-1,measure,style|0x400);
+        subs.height=measure[3];
+    }
+    int h=subs.height;
     if(h<1 || h>108)h=96;
     int top=bottom-h;
     if(top<(int)area[1]+2)top=area[1]+2;

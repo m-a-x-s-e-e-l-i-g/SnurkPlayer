@@ -92,6 +92,74 @@ void ff_bitmap(B *out,U width,U height){
         }
     }
 }
+/* RGB565 for the reusable CE DIB. One chroma lookup per 2x2 luma block
+   at source resolution. The three shifted tables fold saturation and packing
+   into a load each. The widest supported range is -289..546. */
+static unsigned short r565[1024],g565[1024],b565[1024];
+static int lum[256],bu[256],gu[256],gv[256],rv[256];
+static unsigned matrix;
+static void tables565(AVFrame *f){
+    int full=f->color_range==AVCOL_RANGE_JPEG || f->format==AV_PIX_FMT_YUVJ420P;
+    int hd=f->colorspace==AVCOL_SPC_BT709;
+    unsigned kind=1+full+2*hd;
+    if(matrix==kind)return;
+    if(!matrix){
+        for(int i=0;i<1024;i++){
+            int v=clip(i-384);
+            r565[i]=(v>>3)<<11;
+            g565[i]=(v>>2)<<5;
+            b565[i]=v>>3;
+        }
+    }
+    for(int i=0;i<256;i++){
+        int c=i-128;
+        lum[i]=(full?i*256:(i-16)*298)+128;
+        rv[i]=384+((c*(hd?(full?403:459):(full?359:409)))>>8);
+        bu[i]=384+((c*(hd?(full?475:541):(full?454:516)))>>8);
+        gu[i]=-c*(hd?(full?48:55):(full?88:100));
+        gv[i]=-c*(hd?(full?120:136):(full?183:208));
+    }
+    matrix=kind;
+}
+static inline U pixel565(U y,const unsigned short *r,const unsigned short *g,
+                        const unsigned short *b){
+    int i=lum[y]>>8;
+    return r[i]|g[i]|b[i];
+}
+void ff_rgb565(void *out,U width,U height,U rows){
+    AVFrame *f=decoded[0];
+    tables565(f);
+    U pitch=(width+1)/2;
+    U dx=((U)f->width<<16)/width,dy=((U)f->height<<16)/height;
+    if(dx==65536 && dy==65536 && !(width&1) && !(height&1)){
+        for(U y=0;y<rows;y+=2){
+            U *dst=(U*)out+pitch*(height-y-1);
+            const B *a=f->data[0]+y*f->linesize[0],*d=a+f->linesize[0];
+            const B *cb=f->data[1]+(y/2)*f->linesize[1];
+            const B *cr=f->data[2]+(y/2)*f->linesize[2];
+            for(U x=0;x<pitch;x++,a+=2,d+=2){
+                int u=cb[x],v=cr[x];
+                const unsigned short *r=r565+rv[v],*b=b565+bu[u];
+                const unsigned short *g=g565+384+((gu[u]+gv[v])>>8);
+                dst[x]=pixel565(a[0],r,g,b)|(pixel565(a[1],r,g,b)<<16);
+                (dst-pitch)[x]=pixel565(d[0],r,g,b)|(pixel565(d[1],r,g,b)<<16);
+            }
+        }
+        return;
+    }
+    for(U y=0;y<rows;y++){
+        unsigned short *dest=(unsigned short*)out+2*pitch*(height-y-1);
+        U row=(dy/2+dy*y)>>16;
+        const B *a=f->data[0]+row*f->linesize[0];
+        const B *cb=f->data[1]+(row/2)*f->linesize[1];
+        const B *cr=f->data[2]+(row/2)*f->linesize[2];
+        U pos=dx/2;
+        for(U x=0;x<width;x++,pos+=dx){
+            int u=cb[pos>>17],v=cr[pos>>17];
+            dest[x]=pixel565(a[pos>>16],r565+rv[v],g565+384+((gu[u]+gv[v])>>8),b565+bu[u]);
+        }
+    }
+}
 int ff_audio(short *out,U rate,U channels){
     AVFrame *f=decoded[1];
     int status=avcodec_receive_frame(ctx[1],f);
