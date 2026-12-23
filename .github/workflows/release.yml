@@ -25,6 +25,7 @@ jobs:
       - run: python tests/test_compatibility.py
       - run: python tests/test_controls.py
       - run: python tests/test_history.py
+      - run: python tests/test_media.py
       - name: Package tested binary and sources
         env:
           TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.0.0-ci' }}

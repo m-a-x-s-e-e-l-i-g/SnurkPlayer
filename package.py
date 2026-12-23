@@ -29,7 +29,7 @@ def package(tag):
     checks = json.loads((OUT / "compatibility.json").read_bytes())
     decoder = json.loads((OUT / "decoder-tests.json").read_bytes())
     digest = sha(exe)
-    for name in ("control-tests.json", "history-tests.json"):
+    for name in ("control-tests.json", "history-tests.json", "media-tests.json"):
         report = json.loads((OUT / name).read_bytes())
         if report["player"] != digest or not report["passed"] or not report["tests"]:
             raise ValueError(f"Missing current player checks in {name}")
@@ -47,12 +47,12 @@ def package(tag):
         for name in ("config.h", "config_components.h"):
             z.write(OUT / name, "build/out/" + name)
     manifest = dict(version=tag, commit=revision, target="wince-mips", launch_api=1,
-                    player_sha256=digest, source_sha256=sha(sources), extensions=["mp4", "avi"])
+                    player_sha256=digest, source_sha256=sha(sources), extensions=["mp4", "avi", "mkv"])
     binary = DIST / "SnurkPlayer-wince-mips.zip"
     with zipfile.ZipFile(binary, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
         for name in ("SnurkPlayer.exe", "decoder-tests.json", "compatibility.json",
-                     "control-tests.json", "history-tests.json", "FFmpeg-LICENSE", "musl-COPYRIGHT"):
+                     "control-tests.json", "history-tests.json", "media-tests.json", "FFmpeg-LICENSE", "musl-COPYRIGHT"):
             z.write(OUT / name, name)
         z.writestr("player.json", json.dumps(dict(sha=digest, symbols={"imports":player["symbols"]["imports"]})))
         for name in ("LICENSE", "THIRD-PARTY.txt", "README.md"):

@@ -122,6 +122,12 @@ static U mp4Path(const W *path){
     return i<260 && i>=5 && path[i-4]=='.' && (path[i-3]|32)=='m' &&
            (path[i-2]|32)=='p' && path[i-1]=='4';
 }
+static U mkvPath(const W *path){
+    U i=0;
+    while(i<260 && path[i])i++;
+    return i<260 && i>=5 && path[i-4]=='.' && (path[i-3]|32)=='m' &&
+           (path[i-2]|32)=='k' && (path[i-1]|32)=='v';
+}
 static U mp4Signature(const B *p,U n){
     if(n<16 || le32(p+4)!=ID('f','t','y','p') || le16(p))return 0;
     U length=p[2]*256u+p[3];
@@ -142,7 +148,7 @@ static U validPath(const W *path,U folder){
         W c=path[i];
         if(!c){
             if(folder)return i==start;
-            return i>=start+5 && (mp4Path(path) || (path[i-4]=='.' && (path[i-3]|32)=='a' &&
+            return i>=start+5 && (mp4Path(path) || mkvPath(path) || (path[i-4]=='.' && (path[i-3]|32)=='a' &&
                    (path[i-2]|32)=='v' && (path[i-1]|32)=='i'));
         }
         if(c=='\\'){

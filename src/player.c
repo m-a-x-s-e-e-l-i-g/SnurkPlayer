@@ -2,7 +2,7 @@
 #include "avi.h"
 #include "decoders.h"
 #ifdef BUNDLED_MP4
-volatile U imports[52] __attribute__((section(".data")));
+volatile U imports[60] __attribute__((section(".data")));
 #define waveOutGetPosition ((U(*)(U,U*,U))imports[42])
 #else
 volatile U imports[34];
@@ -56,10 +56,7 @@ static U readBytes(B *dst,U n){
     U got=0;
     return ReadFile(file,dst,n,&got,0) && got==n;
 }
-static U seek(U offset){
-    U high=0;
-    return SetFilePointer(file,offset,&high,0)==offset && !high;
-}
+#include "media_io.h"
 static void store32(B *,U);
 #include "controls.h"
 static unsigned long long dropSamples;
@@ -120,6 +117,7 @@ static U draw(B *image,U bytes){
         ui.clear=0;
     }
     U ok=dc && !Draw(img)(img,dc,rect,0);
+    if(ok)subtitles(dc,ui.pos,ui.visible,rect);
     if(dc)ReleaseDC(window,dc);
     Release(img);
     if(ui.landing){
@@ -204,6 +202,7 @@ static U sound(U bytes){
     return 1;
 }
 #include "mp4.h"
+#include "mkv.h"
 #ifdef BUNDLED_MP4
 /* AVI timestamps follow presentation order. Drain delayed B pictures at EOF. */
 static int aviPictures(U size,U *ms,U *us,U *pictures){
@@ -355,29 +354,40 @@ static U play(void){
     }
     return frames==video.frames;
 }
+static U openWave(void){
+    if(!video.hz)return 1;
+    WaveFmt fmt={1,video.channels,video.hz,video.hz*2*video.channels,video.channels*2,16,0};
+    return !waveOutOpen(&wave,~0u,&fmt,0,0,0);
+}
 int entry(void){
     const W *path=(const W*)GetCommandLineW();
     if(!path || !validPath(path,0))return 1;
     U lock=CreateMutexW(0,0,L"SnurkPlayer.WinCE.MIPS");
     if(!lock)return 1;
     if(GetLastError()==183){CloseHandle(lock);return 1;}
-    U ok=0,com=0,high=0,mp4=mp4Path(path),native=0;
-    const W *error=mp4?L"Unsupported or incomplete MP4. Use a local AVC or MPEG-4 video with at most one audio track.":
+    U ok=0,com=0,high=0,mp4=mp4Path(path),mkv=mkvPath(path),native=0;
+    const W *error=mkv?L"Unsupported or incomplete MKV. Try H.264 with AAC-LC or MP3.":mp4?L"Unsupported or incomplete MP4. Use a local AVC or MPEG-4 video.":
                        L"Cannot play this AVI. Try Motion JPEG, PNG or MPEG-1 (I/P) with PCM, G.711, MP2 or MP3 audio.";
     file=CreateFileW(path,0x80000000u,1,0,3,0x80,0);
     if(file==~0u)goto done;
-    U total=GetFileSize(file,&high),n=total<PREFIX?total:PREFIX;
-    if(high || total==~0u || !readBytes(frame,n))goto done;
-    if(mp4){
-        if(!mp4Signature(frame,n) || !mp4Movie(total))goto done;
+    ((void(*)(U))imports[58])(0);
+    U total=GetFileSize(file,&high),n=!high && total<PREFIX?total:PREFIX;
+    if((total==~0u && GetLastError()) || high>=256 || (high && !mp4 && !mkv))goto done;
+    fileBytes=((Offset)high<<32)|total;
+    if(mkv){
+        if(!mkvHeader() || !mkvOpen()){ff_close();goto done;}
+        native=1;
+    }else if(mp4){
+        const B *prefix=windowAt(0,n);
+        if(!prefix || !mp4Signature(prefix,n) || !mp4Movie(fileBytes))goto done;
         error=L"Cannot initialize MP4 playback.";
 #ifdef BUNDLED_MP4
         native=bundledOpen();
         if(!native){ff_close();video.hz=0;}
 #endif
-    }else if(!inspect(frame,n,total,&video))goto done;
+    }else if(!readBytes(frame,n) || !inspect(frame,n,total,&video))goto done;
 #ifdef BUNDLED_MP4
-    if(!mp4 && mpeg4Avi(video.codec)){
+    if(!mp4 && !mkv && mpeg4Avi(video.codec)){
         error=L"Unable to play this MPEG-4 AVI. Try a single video stream with MP3 or PCM audio.";
         if(!ff_open(0,"mpeg4",0,0) || !prepareBitmap())goto done;
     }
@@ -385,10 +395,7 @@ int entry(void){
     if((int)CoInitializeEx(0,0)<0)goto done;
     com=1;
     if((!mp4 || native) && (CoCreateInstance(clsid,0,1,iid,&factory) || !factory))goto done;
-    if(video.hz){
-        WaveFmt fmt={1,video.channels,video.hz,video.hz*2*video.channels,video.channels*2,16,0};
-        if(waveOutOpen(&wave,~0u,&fmt,0,0,0))goto done;
-    }
+    if(!openWave())goto done;
     /* A foreground popup yields to the native camera, calls and other apps. */
     window=CreateWindowExW(0,L"STATIC",L"",0x90000104u,0,0,800,480,0,0,0,0);
     if(window){
@@ -397,11 +404,12 @@ int entry(void){
             ok=playMP4(path,&error);
             goto done;
         }
-        unsigned long long length=mp4?duration:(unsigned long long)video.frames*video.usec/1000;
+        unsigned long long length=native?duration:(unsigned long long)video.frames*video.usec/1000;
         if(!length || length>86400000)goto done;
+        loadSubs(path);
         controlsInit(path,total,(U)length);
         if(ui.asking && !active()){ok=1;goto done;}
-        if(native)error=L"Cannot decode this MP4. Try H.264 at 400x240 with AAC-LC or MP3 audio.";
+        if(native)error=L"Cannot decode this video. Try H.264 at 400x240 with AAC-LC or MP3 audio.";
         for(;;){
             ui.jump=0;
             ui.base=ui.target;ui.landing=1;
@@ -416,14 +424,21 @@ int entry(void){
                     queue[i].data=0;
                 }
                 slot=0;
-                if(ui.paused?waveOutPause(wave):(ui.holding && waveOutRestart(wave))){
+                if(ui.change){
+                    if(waveOutClose(wave)){ok=0;break;}
+                    wave=0;
+                }else if(ui.paused?waveOutPause(wave):(ui.holding && waveOutRestart(wave))){
                     ok=0;break;
                 }
             }
             ui.holding=ui.paused;
             if(native || mpeg4Avi(video.codec)){
                 ff_close();
-                if(native?!bundledOpen():!ff_open(0,"mpeg4",0,0)){ok=0;break;}
+                if(native?!(mkv?mkvOpen():bundledOpen()):!ff_open(0,"mpeg4",0,0)){ok=0;break;}
+            }
+            if(ui.change){
+                ui.change=0;
+                if(!openWave() || (ui.paused && waveOutPause(wave))){ok=0;break;}
             }
             if(!native){reset_avi();pending=bank=0;}
         }
@@ -433,6 +448,7 @@ int entry(void){
 done:
     if(ui.drag)ReleaseCapture();
     dropPanel();
+    if(subs.font)DeleteObject(subs.font);
 #ifdef BUNDLED_MP4
     if(native || mpeg4Avi(video.codec))ff_close();
 #endif

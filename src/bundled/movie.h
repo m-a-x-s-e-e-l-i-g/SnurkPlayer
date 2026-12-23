@@ -1,5 +1,5 @@
 /* Local bench build. Read sample tables from the bounded moov already in RAM.
-   One video track, one optional audio track and one local mdat. */
+   One video track, selectable audio tracks and one local mdat. */
 typedef long long Ticks;
 int ff_open(U,const char*,const B*,U);
 int ff_send(U,B*,U,Ticks);
@@ -9,11 +9,13 @@ int ff_audio(short*,U,U);
 void ff_close(void);
 typedef struct {
     Box track,media,table,entry;
-    U type,count,sample,chunks,chunk,run,runs,left,pos,unit;
+    U type,count,sample,chunks,chunk,run,runs,left,unit,stride;
+    Offset pos;
     const B *sizes,*offsets,*map;
 } Track;
-static Track tracks[2];
-static U mediaStart,mediaEnd,multipleMedia,skipAudio;
+static Track tracks[2],choices[MAX_AUDIO];
+static Offset mediaStart,mediaEnd;
+static U multipleMedia,skipAudio;
 static U srcWidth,srcHeight,scale,duration;
 typedef struct {const B *p; U left,value;} Timing;
 static Timing decodeTime,composition;
@@ -36,8 +38,10 @@ static U indexTrack(Track *t){
     if(!child(t->table,ID('s','t','s','z'),&b) || b.size<12 || be32(b.p))return 0;
     t->count=be32(b.p+8);t->unit=be32(b.p+4);t->sizes=b.p+12;
     if(!t->count || t->count>1000000 || (!t->unit && t->count>(b.size-12)/4))return 0;
-    if(!rows(t->table,ID('s','t','c','o'),4,&t->offsets,&t->chunks) ||
-       !rows(t->table,ID('s','t','s','c'),12,&t->map,&t->runs))return 0;
+    if(rows(t->table,ID('s','t','c','o'),4,&t->offsets,&t->chunks))t->stride=4;
+    else if(rows(t->table,ID('c','o','6','4'),8,&t->offsets,&t->chunks))t->stride=8;
+    else return 0;
+    if(!rows(t->table,ID('s','t','s','c'),12,&t->map,&t->runs))return 0;
     U total=0;
     for(U i=0;i<t->runs;i++){
         const B *r=t->map+i*12;
@@ -86,13 +90,13 @@ static U packet(U i){
     if(t->sample>=t->count)return 0;
     if(!t->left){
         if(t->chunk>=t->chunks)return 0;
-        t->pos=be32(t->offsets+4*t->chunk++);
+        t->pos=big(t->offsets+t->stride*t->chunk++,t->stride);
         if(t->run+1<t->runs && be32(t->map+12*(t->run+1))==t->chunk)t->run++;
         t->left=be32(t->map+12*t->run+4);
     }
     U bytes=t->unit?t->unit:be32(t->sizes+4*t->sample);
     if(!bytes || bytes>FRAME_LIMIT || t->pos<mediaStart || t->pos>=mediaEnd ||
-       bytes>mediaEnd-t->pos || !seek(t->pos) || !readBytes(frame,bytes))return 0;
+       bytes>mediaEnd-t->pos || !readAt(t->pos,frame,bytes))return 0;
     t->sample++;t->left--;t->pos+=bytes;
     Ticks pts=0;
     if(!i){
@@ -130,7 +134,7 @@ static U config(Box extra,U *object,Box *specific){
     }
     return 1;
 }
-static U openAudio(Track *t){
+static U openAudio(Track *t,U probe){
     Box extra={t->entry.p+28,t->entry.size-28},asc,edits,elst;
     if(!indexTrack(t))return 0;
     U object;
@@ -165,7 +169,7 @@ static U openAudio(Track *t){
         skipAudio=be32(elst.p+12);
         if(skipAudio>4096)return 0;
     }
-    return ff_open(1,name,asc.p,asc.size);
+    return probe || ff_open(1,name,asc.p,asc.size);
 }
 static U prepareBitmap(void){
     U size=54+((video.width*3+3)&~3u)*video.height;
@@ -177,8 +181,22 @@ static U prepareBitmap(void){
     bitmap[26]=1;bitmap[28]=24;store32(bitmap+34,size-54);
     return 1;
 }
+static U fitScreen(void){
+    if(!srcWidth || srcWidth>1280 || !srcHeight || srcHeight>720)return 0;
+    video.width=srcWidth;video.height=srcHeight;
+    if(srcWidth>800 || srcHeight>480){
+        if(srcWidth*480>srcHeight*800){
+            video.width=800;video.height=(srcHeight*800/srcWidth)&~1u;
+        }else{
+            video.height=480;video.width=(srcWidth*480/srcHeight)&~1u;
+        }
+        if(!video.width || !video.height)return 0;
+    }
+    return 1;
+}
 static U bundledOpen(void){
     dts=0;skipAudio=0;
+    tracks[1]=choices[audioIndex];
     decodeTime=(Timing){0};composition=(Timing){0};
     Track *v=tracks;
     Box mdhd,codec,b;
@@ -190,16 +208,7 @@ static U bundledOpen(void){
     if(child(v->table,ID('c','t','t','s'),&b) && !timing(&composition,b,1))return 0;
     const B *e=v->entry.p;
     srcWidth=e[24]*256u+e[25];srcHeight=e[26]*256u+e[27];
-    if(!srcWidth || srcWidth>1280 || !srcHeight || srcHeight>720)return 0;
-    video.width=srcWidth;video.height=srcHeight;
-    if(srcWidth>800 || srcHeight>480){
-        if(srcWidth*480>srcHeight*800){
-            video.width=800;video.height=(srcHeight*800/srcWidth)&~1u;
-        }else{
-            video.height=480;video.width=(srcWidth*480/srcHeight)&~1u;
-        }
-        if(!video.width || !video.height)return 0;
-    }
+    if(!fitScreen())return 0;
     Box extra={e+78,v->entry.size-78};
     const char *name="h264";
     if(v->type==ID('m','p','4','v')){
@@ -209,15 +218,32 @@ static U bundledOpen(void){
         else if(object>=0x60 && object<=0x65)name="mpeg2video";
         else return 0;
     }else if(!child(extra,ID('a','v','c','C'),&codec) || codec.size<7 || codec.p[0]!=1)return 0;
-    if(!ff_open(0,name,codec.p,codec.size) || (tracks[1].type && !openAudio(tracks+1)))return 0;
+    if(!ff_open(0,name,codec.p,codec.size) || (tracks[1].type && !openAudio(tracks+1,0)))return 0;
     return bitmap || prepareBitmap();
 }
 static U queued,rem;
 static short pcm[16384*2];
+static U matroska,silence,lastPacket,maxVideoTime;
+static int mkvPacket(U audio);
+static U mkvSeek(void);
 static U audioUntil(U ms){
     Track *t=tracks+1;
     while(t->sample<t->count && queued<ms){
-        if(!packet(1))return 0;
+        if(silence){
+            if(!available())return 0;
+            U count=silence>2048?2048:silence;
+            U bytes=count*video.channels*2;
+            ((void*(*)(void*,int,U))imports[31])(audio[slot],0,bytes);
+            if(!submit(bytes))return 0;
+            silence-=count;
+            rem+=count*1000;queued+=rem/video.hz;rem%=video.hz;
+            continue;
+        }
+        if(matroska){
+            int r=mkvPacket(1);
+            if(r<0)return 0;
+            if(!r){t->sample=t->count;break;}
+        }else if(!packet(1))return 0;
         int n=ff_audio(pcm,video.hz,video.channels);
         if(n<=0)return 0;
         U first=skipAudio>(U)n?(U)n:skipAudio;
@@ -270,7 +296,7 @@ static U locate(Track *t,U sample){
         if(sample>=span){sample-=span;t->sample+=span;continue;}
         t->run=r;
         t->chunk=begin+sample/per;
-        t->pos=be32(t->offsets+(t->chunk-1)*4);
+        t->pos=big(t->offsets+(t->chunk-1)*t->stride,t->stride);
         t->sample+=sample;
         U inner=sample%per;
         t->left=per-inner;
@@ -354,23 +380,28 @@ static U bundledPlay(void){
     U shown=0,previous=0,rendered=0;
     Ticks origin=0;
     queued=ui.base;rem=clockLast=clockAnchor=clockValid=0;
-    if(ui.base && !offsetVideo(ui.base,&origin))return 0;
+    if(matroska){if(!mkvSeek())return 0;}
+    else if(ui.base && !offsetVideo(ui.base,&origin))return 0;
     U initial=tracks[0].sample,presented=0;
-    for(U i=initial;i<=tracks[0].count;i++){
+    U draining=0;
+    for(U i=initial;!draining;i++){
         if(!active())return 1;
-        if(i==tracks[0].count?!ff_send(0,0,0,0):!packet(0))return 0;
+        int r=matroska?mkvPacket(0):i==tracks[0].count?0:packet(0)?1:-1;
+        if(r<0)return 0;
+        draining=!r;
+        if(draining && !ff_send(0,0,0,0))return 0;
         for(;;){
             Ticks pts;
             int got=ff_video(&pts,srcWidth,srcHeight);
             if(got<0)return 0;
             if(!got)break;
-            if(!shown && !ui.base)origin=pts;
+            if(!matroska && !shown && !ui.base)origin=pts;
             if(pts<origin || pts-origin>(Ticks)scale*86400)return 0;
             U ms=(U)((pts-origin)*1000/scale);
             if(ms<previous)return 0;
             U interval=ms-previous;
             previous=ms;shown++;
-            if(ms<ui.base && initial+shown<tracks[0].count)continue;
+            if(ms<ui.base && (matroska?(!lastPacket || ms<maxVideoTime):initial+shown<tracks[0].count))continue;
             if(!presented)start=GetTickCount();
             if(!audioUntil(ms+160))return 0;
             U grace=interval>100?100:interval<32?32:interval;
@@ -387,5 +418,5 @@ static U bundledPlay(void){
     }
     if(!audioUntil(duration))return 0;
     while(playClock()<duration && active())Sleep(4);
-    return presented && initial+shown==tracks[0].count;
+    return presented && (matroska || initial+shown==tracks[0].count);
 }

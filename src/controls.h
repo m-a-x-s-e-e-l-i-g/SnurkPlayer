@@ -1,6 +1,10 @@
 /* 400 x 80 panel, doubled for the 800 x 480 CE screen. Coordinates below
    are in panel pixels except in the touch handler. Cache the CE image. */
 #include "history.h"
+#include "subtitles.h"
+#define MAX_AUDIO 8
+static U audioCount,audioIndex;
+static char languages[MAX_AUDIO][4];
 #define waveOutPause ((U(*)(U))imports[43])
 #define waveOutRestart ((U(*)(U))imports[44])
 #define SetCapture ((U(*)(U))imports[48])
@@ -8,7 +12,7 @@
 static struct {
     U length,pos,base,target,jump,quit,paused,visible,asking,drag,preview;
     U lastTouch,lastSave,side,lastTap,dirty,stamp,clear,landing;
-    U image,holding,lastProbe,bytes;
+    U image,holding,lastProbe,bytes,change;
     const W *name,*path;
 } ui;
 static B panel[54+400*80*3];
@@ -93,7 +97,17 @@ static void panelArt(U ms){
     box(12,30,376,3,PLUM);
     box(12,30,width,3,MINT);
     box(8+width,27,8,9,CREAM);
-    label(22,56,ui.drag?"SEEK":ui.landing?"LOADING":ui.paused?"PAUSED":"PLAYING",1,MINT);
+    if(subs.count){
+        button(8,43,35,33,subs.enabled?MINT:PLUM);
+        label(14,52,"CC",2,subs.enabled?INK:CREAM);
+    }
+    if(audioCount>1){
+        button(48,43,38,33,PLUM);
+        label(58,49,languages[audioIndex][0]?languages[audioIndex]:"AUD",1,CREAM);
+        char number[]={'1'+audioIndex,'/','0'+audioCount,0};
+        label(58,62,number,1,SUN);
+    }
+    if(!subs.count && audioCount<=1)label(22,56,ui.drag?"SEEK":ui.landing?"LOADING":ui.paused?"PAUSED":"PLAYING",1,MINT);
     button(92,43,68,33,PLUM);label(109,52,"-10",2,CREAM);
     button(166,43,68,33,SUN);
     if(ui.paused){
@@ -162,7 +176,13 @@ static void pointer(U id,U x,U y){
         if(y<404){
             ui.drag=1;ui.preview=scrub(x);SetCapture(window);
         }else if(x>=666)ui.quit=1;
-        else if(x>=178 && x<326)skipTen(0);
+        else if(x<92 && subs.count){
+            subs.enabled^=1;ui.clear=1;
+            if(ui.paused)jumpTo(ui.pos);
+        }else if(x>=92 && x<178 && audioCount>1){
+            audioIndex=(audioIndex+1)%audioCount;
+            ui.change=1;jumpTo(ui.pos);
+        }else if(x>=178 && x<326)skipTen(0);
         else if(x>=326 && x<474)ui.paused^=1;
         else if(x>=474 && x<622)skipTen(1);
         return;

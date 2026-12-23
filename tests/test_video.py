@@ -92,7 +92,7 @@ class VM:
     def advance(self):
         self.tick+=self.reg(4)
 
-def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None):
+def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None,srt=None):
     out=OUT
     m=VM('SnurkPlayer.exe',delta,out)
     m.put(PATH,wide(r'\MD\Media\Test Clip.'+(extension or ('MP4' if graph is not None or bundled else 'avi'))))
@@ -131,11 +131,25 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         m.tick+=draw_ms
     m.hook(fac+52,make);m.hook(img+56,draw)
     def seek():
-        m.pos=m.reg(5);log("seeks",m.pos);return m.pos
+        m.pos=m.reg(5)+(m.get(m.reg(6))<<32 if m.reg(6) else 0)
+        log("seeks",m.pos)
+        return m.pos&0xffffffff
+    def file_size():
+        size=len(srt) if m.reg(4)==13 else len(data)
+        if m.reg(5):m.put(m.reg(5),size>>32)
+        return size&0xffffffff
+    def draw_text():
+        text=m.text(m.reg(5))
+        h=32*(text.count('\n')+1)
+        if m.get(m.reg(29)+16)&0x400:
+            m.put(m.reg(7)+12,h)
+            log('captions',(m.tick,text))
+        return h
     def open_wave():
         fmt=m.reg(6)
         m.rate,m.align=struct.unpack_from('<I4xH',m.read(fmt+4,10))
         m.put(m.reg(4),8)
+        log("formats",(m.tick,m.rate,m.align))
         return 0
     def position():
         if clock is None:return 8
@@ -178,6 +192,8 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         m.put(m.get(m.reg(29)+16),fac)
     def opened():
         name=m.text(m.reg(4))
+        if name==m.text(PATH)[:-3]+'srt':
+            return 13 if srt is not None else 0xffffffff
         if name==m.text(PATH):
             assert m.reg(5)==0x80000000
             return 6
@@ -191,7 +207,11 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
             return 0xffffffff
         return 12
     def read():
-        if m.reg(4)!=12:return m.read_file()
+        if m.reg(4)==13:
+            m.put(m.reg(5),srt);m.put(m.reg(7),len(srt));return 1
+        if m.reg(4)!=12:
+            log("reads",(m.pos,m.reg(6)))
+            return m.read_file()
         data=storage[m.book][:m.reg(6)]
         m.put(m.reg(5),data);m.put(m.reg(7),len(data));return 1
     def write():
@@ -254,8 +274,8 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
     def fill():
         m.put(m.reg(4),bytes([m.reg(5)&255])*m.reg(6))
         return m.reg(4)
-    hooks={0:lambda:PATH,1:opened,2:read,3:seek,4:lambda:len(data),
-           5:lambda:closed.append(m.reg(4)) if m.reg(4)!=12 else 1,6:lambda:m.tick,7:m.advance,
+    hooks={0:lambda:PATH,1:opened,2:read,3:seek,4:file_size,
+           5:lambda:closed.append(m.reg(4)) if m.reg(4) not in (12,13) else 1,6:lambda:m.tick,7:m.advance,
            8:lambda:7,9:lambda:1,10:lambda:9,11:lambda:1,12:peek,13:lambda:0,
            14:lambda:1,15:lambda:7 if focus_until is None or m.tick<focus_until else 0,16:lambda:m.errors.append(m.text(m.reg(5))),
            17:open_wave,18:lambda:0,19:wave,20:lambda:0,21:reset,
@@ -264,6 +284,8 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
     if bundled:
         hooks.update({33:release,34:reallocate,35:unexpected,36:lambda:0,42:position,43:pause,44:restart,
                       45:write,46:modified,47:lambda:1,48:lambda:0,49:lambda:1,50:lambda:1,
+                      52:lambda:18,53:lambda:1,54:draw_text,55:lambda:19,56:lambda:2,
+                      57:lambda:0,58:lambda:setattr(m,"last_error",m.reg(4)),
                       51:lambda:0x80 if disconnect is None or m.tick<disconnect else 0xffffffff})
         hooks[37]=timecode
         for i in range(38,42):hooks[i]=unexpected

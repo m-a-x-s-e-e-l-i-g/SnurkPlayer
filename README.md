@@ -18,9 +18,11 @@ Launch SnurkPlayer.exe with one unquoted UTF-16 path as the Windows CE command l
 | Tap the yellow button | Pause or play. Controls stay visible during pause. |
 | Double-tap left or right | Jump back or forward ten seconds. The -10 and +10 buttons do the same. |
 | Tap or drag the timeline | Preview the time, then seek on release. Seeking while paused keeps playback paused. |
+| Tap CC | Hide or show subtitles when a matching SRT file is available. |
+| Tap the language and track number | Cycle through playable MP4 or MKV audio tracks at the current position. This button appears for two or more tracks. |
 | Tap the red X | Close the player and return to the launching application. |
 
-Escape or Back closes the player. Space, Enter or the media play/pause key toggles playback. The arrow keys skip ten seconds. Hardware key routing depends on the head unit. The controls apply to built-in AVI and MP4 playback. If an MP4 needs the installed DirectShow fallback, touching the picture exits that limited playback mode.
+Escape or Back closes the player. Space, Enter or the media play/pause key toggles playback. The arrow keys skip ten seconds. Hardware key routing depends on the head unit. The controls apply to built-in AVI, MP4 and MKV playback. If an MP4 needs the installed DirectShow fallback, touching the picture exits that limited playback mode.
 
 ## Continue watching
 
@@ -28,11 +30,21 @@ Select **Resume** to continue or **Restart** to clear the saved position. Closin
 
 The two small alternating files in `\Storage Card3\SnurkPlayer-0.dat` and `\Storage Card3\SnurkPlayer-1.dat` store numeric identifiers and positions. The player writes nothing to USB. If file timestamps or writable storage are unavailable, playback can continue without history. To clear all history, close the player and remove both files.
 
+## Subtitles and audio
+
+Place a UTF-8 SubRip file beside the movie with the same base name, such as `Film.mkv` and `Film.srt`. Captions start enabled. The reader accepts a UTF-8 BOM, CRLF or LF and multiline text. It strips simple tags and shows one cue at a time. Use chronological cues and keep the file within 512 KiB and 8,192 cues. Long captions can be clipped. Glyphs depend on the installed CE fonts. Embedded subtitles and language-suffixed sidecars are unsupported.
+
+Up to eight compatible audio tracks can be selected. The button shows the three-letter language code when present and the track number, such as ENG 2/2. MKV prefers the first supported default track. MP4 starts on the first supported track. Track changes reopen the decoder and audio device and can briefly interrupt playback. Volume stays with the head unit.
+
 ## Media
 
-Start with H.264 and stereo AAC-LC at 400x240. MP4 supports H.264, MPEG-4 Part 2 and MPEG-2 video with optional AAC-LC, MP3 or FLAC audio. AVI supports Motion JPEG, PNG, MPEG-1 and selected MPEG-4 Part 2 files. 720p downscaling is experimental. Use local, unfragmented files with at most one audio track. HEVC, VP9, AV1 and rotation metadata are unsupported.
+Start with H.264 and stereo AAC-LC at 400x240. MP4 and MKV use the bundled H.264, MPEG-4 Part 2 and MPEG-2 video decoders with optional AAC-LC, MP3 or FLAC audio. Use mono or stereo at 8 to 48 kHz. AVI supports Motion JPEG, PNG, MPEG-1 and selected MPEG-4 Part 2 files. 720p downscaling is experimental. Video and audio packets must each fit in 512 KiB. HEVC, VP9, AV1, AC-3, DTS and rotation metadata are unsupported.
 
-The standalone reader handles 32-bit file offsets, including offsets above 2 GiB. Maximum file size is 4 GiB minus two bytes. The MP4 movie index must fit within 8 MiB, use 32-bit chunk offsets and contain at most one million samples per track. The original MAX54 browser also has its own file size filter. For fast seeking use MP4 with regular keyframes, a sync sample table and an audio timebase matching the sample rate. AVI files without a usable classic index and interframe video without safe restart points may take longer to seek.
+- Use local files up to 24 hours long. The MP4 and MKV readers use 64-bit offsets for files below 1 TiB. The USB filesystem, driver and firmware can have lower limits. FAT32 caps individual files at 4 GiB minus one byte. Older MAX54 browsers only list AVI and MP4 below 2 GiB.
+- MP4 needs an unfragmented movie with one local media extent and an index of at most 8 MiB. Both stco and co64 chunk offsets work. Limit each track to one million samples. For fast seeking include regular keyframes, a sync sample table and an audio timebase matching the sample rate.
+- MKV needs a single local Matroska segment, duration and tracks before the first cluster, known cluster sizes, standard track time bases and uncompressed block headers. The player uses available video cues to jump near a seek target. A missing index or long keyframe intervals can slow seeking.
+- AVI is limited to one classic RIFF. Files without a usable idx1 index or safe restart points can take longer to seek.
+- Two shared 32 KiB buffers combine small reads for MP4 and MKV. Larger packets go directly to the decoder input buffer.
 
 ## Build and test
 
@@ -45,12 +57,13 @@ On x86-64 Ubuntu with Python 3.12, curl, xz, make, gcc and binutils-mipsel-linux
     python tests/test_compatibility.py
     python tests/test_controls.py
     python tests/test_history.py
+    python tests/test_media.py
 
 The result is build/out/SnurkPlayer.exe. The tests execute MIPS instructions under Unicorn with simulated CE APIs. They compare decoded pictures and PCM samples with desktop FFmpeg. They cannot establish real-time performance. The toolchain may warn about differing ABI flags in the Zig runtime.
 
 ## Releases
 
-A version tag such as v0.1.0-alpha.1 triggers a tested prerelease. A plain version such as v0.1.0 triggers a stable release. Each includes the Windows CE executable, the matching sources and dependency archives, and checksums. To package locally, run python package.py v0.1.0-alpha.1 after all four test suites in a clean Git checkout.
+A version tag such as v0.1.0-alpha.1 triggers a tested prerelease. A plain version such as v0.1.0 triggers a stable release. Each includes the Windows CE executable, the matching sources and dependency archives, and checksums. To package locally, run python package.py v0.1.0-alpha.1 after all five test suites in a clean Git checkout.
 
 ## License
 

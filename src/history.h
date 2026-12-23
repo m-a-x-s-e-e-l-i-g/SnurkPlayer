@@ -35,7 +35,7 @@ static U loadHistory(const W *path,U bytes,U length){
     if(!GetFileTime(file,0,0,time))return 0;
     if(*path=='\\')path++;
     while(path[n])n++;
-    current=(Mark){fingerprint(path,n*2),bytes,time[0],time[1],length,0};
+    current=(Mark){fingerprint(path,n*2)^(U)(fileBytes>>32),bytes,time[0],time[1],length,0};
     canSave=1;
     for(U i=0;i<2;i++){
         U f=CreateFileW(slots[i],0x80000000u,1,0,3,0x80,0);

@@ -1,5 +1,4 @@
-/* ISO BMFF preflight for a local, self-contained movie. DirectShow owns
-   demux, decode and timing. Only read the box headers and the movie index. */
+/* ISO BMFF preflight and track discovery for a self-contained movie. */
 typedef struct {const B *p;U size;} Box;
 static U be32(const B *p){
     return (U)p[0]<<24 | (U)p[1]<<16 | (U)p[2]<<8 | p[3];
@@ -52,30 +51,58 @@ static U mp4Track(Box track,U *seen){
         if(entry.size<78)return 0;
         bit=1;
     }else if((type==ID('m','p','4','a') || type==ID('f','L','a','C')) && entry.size>=28)bit=2;
-    else return 0;
-    if(*seen&bit)return 0;
+    else {
+        /* Ignore timed text and unsupported alternative soundtracks. */
+        Box handler;
+        if(!child(media,ID('h','d','l','r'),&handler) || handler.size<12)return 0;
+        U role=le32(handler.p+8);
+        if(role==ID('s','o','u','n')){*seen|=2;return 1;}
+        return role==ID('s','u','b','t') || role==ID('t','e','x','t') || role==ID('s','b','t','l');
+    }
+    if(bit==1 && (*seen&bit))return 0;
 #ifdef BUNDLED_MP4
     rememberTrack(bit-1,track,media,table,type,entry);
+    if(bit==2){
+        if(audioCount<MAX_AUDIO && openAudio(tracks+1,1)){
+            Box mdhd;
+            if(child(media,ID('m','d','h','d'),&mdhd) && mdhd.size>=22 && !be32(mdhd.p)){
+                U code=mdhd.p[20]*256+mdhd.p[21];
+                for(U k=0;k<3;k++){
+                    U c=(code>>(10-5*k))&31;
+                    languages[audioCount][k]=c && c<=26?(char)('A'+c-1):'?';
+                }
+            }
+            choices[audioCount++]=tracks[1];
+        }
+        video.hz=video.channels=0;
+    }
 #endif
     *seen|=bit;
     return 1;
 }
-static U mp4Movie(U total){
-    U index=0,bytes=0,data=0,seen=0,pos=0;
+static U mp4Movie(Offset total){
+    Offset index=0,pos=0;
+    U bytes=0,data=0,seen=0;
     for(U count=0;pos<total;count++){
         B h[8];
-        if(count>=256 || total-pos<8 || !seek(pos) || !readBytes(h,8))return 0;
-        U len=be32(h),type=le32(h+4);
-        if(len<8 || len>total-pos || type==ID('m','o','o','f'))return 0;
+        if(count>=256 || total-pos<8 || !readAt(pos,h,8))return 0;
+        U type=le32(h+4),header=8;
+        Offset len=be32(h);
+        if(len==1){
+            if(total-pos<16 || !readAt(pos+8,h,8))return 0;
+            len=big(h,8);header=16;
+        }
+        if(!len)len=total-pos;
+        if(len<header || len>total-pos || type==ID('m','o','o','f'))return 0;
         if(type==ID('m','o','o','v')){
             if(index || len>8*1024*1024)return 0;
-            index=pos+8;bytes=len-8;
+            index=pos+header;bytes=(U)(len-header);
         }
-        if(type==ID('m','d','a','t') && len>8)data=1;
+        if(type==ID('m','d','a','t') && len>header)data=1;
 #ifdef BUNDLED_MP4
         if(type==ID('m','d','a','t')){
             if(mediaStart)multipleMedia=1;
-            mediaStart=pos+8;mediaEnd=pos+len;
+            mediaStart=pos+header;mediaEnd=pos+len;
         }
 #endif
         pos+=len;
@@ -83,14 +110,14 @@ static U mp4Movie(U total){
     if(!bytes || !data)return 0;
     /* One file per process. The movie index is released on process exit. */
     B *p=((B*(*)(U))imports[32])(bytes);
-    if(!p || !seek(index) || !readBytes(p,bytes))return 0;
+    if(!p || !readAt(index,p,bytes))return 0;
     Box movie={p,bytes},b;
     while(movie.size){
         U type;
         if(!takeBox(&movie,&type,&b) || type==ID('m','v','e','x'))return 0;
         if(type==ID('t','r','a','k') && !mp4Track(b,&seen))return 0;
     }
-    return seen&1;
+    return (seen&1) && (!(seen&2) || audioCount);
 }
 
 /* CE quartz.dll uses the COM interfaces also used by MgrUSB. All filters
