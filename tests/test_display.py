@@ -61,6 +61,18 @@ def main():
     assert 20<=r['frames']<30 and max(np.diff(late['times']))<=305,r
     print('PASS overload and recovery',late['pressure'],r['frames'],flush=True)
     rows.append(dict(file=path.name,frames=r['frames'],pressure=late['pressure']))
+    path=fixture('fallback.mp4',rate='10',size='320x192',seconds='1.5',hz=44100,extra=['-g','5'])
+    nominal,_=run(path,dib=True,long_clip=True,diagnostics=True)
+    late,r=run(path,dib=True,long_clip=True,device_error=4,diagnostics=True,
+               draw_ms=lambda t:260 if t<600 else 0,clock='queued')
+    assert nominal['devices']==[0] and late['devices']==[0,0xffffffff]
+    assert late['audio']==nominal['audio']
+    report,=late['reports']
+    assert report['sample_peak']>0 and report['pcm_bytes']==len(late['audio'])
+    assert report['device0_error']==4 and report['clock_reads'] and report['write_error']==0
+    assert report['preview']>0 and report['displayed']==r['frames']
+    assert any((w,h)==(160,96) for w,h,_,_ in late['transfer'])
+    rows.append(dict(file=path.name,frames=r['frames'],report=report))
     (ROOT/'display-tests.json').write_text(json.dumps(dict(
         player=sha((ROOT/'SnurkPlayer.exe').read_bytes()),passed=True,tests=rows),indent=2))
 

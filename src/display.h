@@ -11,7 +11,7 @@
 void ff_rgb565(void *out,U width,U height,U rows);
 void ff_bitmap(B *out,U width,U height);
 static struct {
-    U dc,dib,old,rows;
+    U dc,dib,old,rows,preview;
     void *bits;
 } surface;
 static void releaseSurface(void){
@@ -32,6 +32,11 @@ static void initSurface(void){
     if(surface.old==~0u)surface.old=0;
     if(!surface.old)releaseSurface();
 }
+void ff_preview565(void *,U,U,U);
+static void convertRows(U rows){
+    if(surface.preview)ff_preview565(surface.bits,video.width,video.height,rows);
+    else ff_rgb565(surface.bits,video.width,video.height,rows);
+}
 static void convertFrame(B *bmp){
     if(!surface.bits){
         ff_bitmap(bmp+54,video.width,video.height);
@@ -49,7 +54,7 @@ static void convertFrame(B *bmp){
             if(n<h)surface.rows=n;
         }
     }
-    ff_rgb565(surface.bits,video.width,h,surface.rows);
+    convertRows(surface.rows);
 }
 /* When a panel disappears, the incoming frame replaces everything except
    the letterbox margins. Never flash a full black frame between the two. */

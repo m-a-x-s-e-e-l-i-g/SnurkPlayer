@@ -276,6 +276,7 @@ static U playClock(void){
             if(time[0]==2 || time[0]==4)pos=(U)((Ticks)pos*1000/video.hz);
             else if(time[0]!=1)pos=~0u;
             if(pos<=queued-ui.base && (!havePosition || pos+ui.base>last)){
+                stats.clockReads++;stats.position=pos;
                 clockLast=last=pos+ui.base;clockAnchor=anchor=now;clockValid=havePosition=1;
             }
         }
@@ -387,6 +388,7 @@ static U bundledPlay(void){
     U draining=0,lastLate=0,busy=0,strikes=0;
     for(U i=initial;!draining;i++){
         if(!active())return 1;
+        U decodeStart=GetTickCount();
         int r=matroska?mkvPacket(0):i==tracks[0].count?0:packet(0)?1:-1;
         if(r<0)return 0;
         draining=!r;
@@ -394,8 +396,10 @@ static U bundledPlay(void){
         for(;;){
             Ticks pts;
             int got=ff_video(&pts,srcWidth,srcHeight);
+            stats.decodeMs+=GetTickCount()-decodeStart;
             if(got<0)return 0;
             if(!got)break;
+            stats.decoded++;decodeStart=GetTickCount();
             if(!matroska && !shown && !ui.base)origin=pts;
             if(pts<origin || pts-origin>(Ticks)scale*86400)return 0;
             U ms=(U)((pts-origin)*1000/scale);
@@ -404,7 +408,10 @@ static U bundledPlay(void){
             previous=ms;shown++;
             if(ms<ui.base && (matroska?(!lastPacket || ms<maxVideoTime):initial+shown<tracks[0].count))continue;
             if(!presented)start=GetTickCount();
+            U audioStart=GetTickCount();
             if(!audioUntil(ms+(busy?320:160)))return 0;
+            stats.audioMs+=GetTickCount()-audioStart;
+            decodeStart=GetTickCount();
             U grace=interval>100?100:interval<32?32:interval;
             if(presented){
                 U late=playClock()>ms+grace;
@@ -418,14 +425,22 @@ static U bundledPlay(void){
                    picture. Preserve the regular frame-rate cap. */
                 if((late && ms-rendered<250) || ms-rendered<32)continue;
             }
+            /* Keep full screen output. Under sustained pressure reduce
+               conversion bandwidth for even, unscaled 4:2:0 pictures. */
+            surface.preview=busy && surface.bits && video.width>=320 && video.height>=180 &&
+                !((video.width|video.height)&1) && video.width==srcWidth && video.height==srcHeight;
+            U convertStart=GetTickCount();
             convertFrame(bitmap);
+            stats.convertMs+=GetTickCount()-convertStart;
             while(!(ui.paused && ui.landing) && playClock()<ms){
                 if(!active())return 1;
                 Sleep(3);
             }
             ui.pos=ms;presented=1;
+            U drawStart=GetTickCount();
             if(!draw(bitmap,le32(bitmap+2)))return 0;
-            rendered=ms;
+            stats.drawMs+=GetTickCount()-drawStart;
+            stats.displayed++;rendered=ms;decodeStart=GetTickCount();
         }
     }
     if(!audioUntil(duration))return 0;

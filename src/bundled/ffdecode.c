@@ -119,7 +119,7 @@ static void tables565(AVFrame *f){
     }
     for(int i=0;i<256;i++){
         int c=i-128;
-        lum[i]=(full?i*256:(i-16)*298)+128;
+        lum[i]=((full?i*256:(i-16)*298)+128)>>8;
         rv[i]=384+((c*(hd?(full?403:459):(full?359:409)))>>8);
         bu[i]=384+((c*(hd?(full?475:541):(full?454:516)))>>8);
         gu[i]=-c*(hd?(full?48:55):(full?88:100));
@@ -129,8 +129,25 @@ static void tables565(AVFrame *f){
 }
 static inline U pixel565(U y,const unsigned short *r,const unsigned short *g,
                         const unsigned short *b){
-    int i=lum[y]>>8;
+    int i=lum[y];
     return r[i]|g[i]|b[i];
+}
+/* Under load, average the four luma samples that share a chroma
+   pair. The existing DIB stays allocated at its full pitch. */
+void ff_preview565(void *out,U width,U height,U rows){
+    AVFrame *f=decoded[0];
+    tables565(f);
+    for(U y=0;y<rows;y+=2){
+        unsigned short *dst=(unsigned short*)out+width*(height-1-y/2);
+        const B *a=f->data[0]+y*f->linesize[0],*d=a+f->linesize[0];
+        const B *cb=f->data[1]+(y/2)*f->linesize[1];
+        const B *cr=f->data[2]+(y/2)*f->linesize[2];
+        for(U x=0;x<width/2;x++,a+=2,d+=2){
+            U l=(a[0]+a[1]+d[0]+d[1]+2)>>2;
+            int u=cb[x],v=cr[x];
+            dst[x]=pixel565(l,r565+rv[v],g565+384+((gu[u]+gv[v])>>8),b565+bu[u]);
+        }
+    }
 }
 void ff_rgb565(void *out,U width,U height,U rows){
     AVFrame *f=decoded[0];
@@ -147,6 +164,12 @@ void ff_rgb565(void *out,U width,U height,U rows){
                 int u=cb[x],v=cr[x];
                 const unsigned short *r=r565+rv[v],*b=b565+bu[u];
                 const unsigned short *g=g565+384+((gu[u]+gv[v])>>8);
+                /* Flat 2x2 blocks are common in animation and titles. */
+                if(a[0]==a[1] && d[0]==d[1] && a[0]==d[0]){
+                    U z=pixel565(a[0],r,g,b);
+                    dst[x]=(dst-pitch)[x]=z|(z<<16);
+                    continue;
+                }
                 dst[x]=pixel565(a[0],r,g,b)|(pixel565(a[1],r,g,b)<<16);
                 (dst-pitch)[x]=pixel565(d[0],r,g,b)|(pixel565(d[1],r,g,b)<<16);
             }
@@ -175,6 +198,16 @@ int ff_audio(short *out,U rate,U channels){
     int planar=f->format==AV_SAMPLE_FMT_S32P || f->format==AV_SAMPLE_FMT_S16P;
     int wide=f->format==AV_SAMPLE_FMT_S32P || f->format==AV_SAMPLE_FMT_S32;
     if(!wide && f->format!=AV_SAMPLE_FMT_S16P && f->format!=AV_SAMPLE_FMT_S16)return -1;
+    if(planar && channels==2){
+        const int *a=(const int*)f->data[0],*b=(const int*)f->data[1];
+        const short *x=(const short*)f->data[0],*y=(const short*)f->data[1];
+        if(wide){
+            for(int i=0;i<f->nb_samples;i++){out[2*i]=a[i]>>16;out[2*i+1]=b[i]>>16;}
+        }else{
+            for(int i=0;i<f->nb_samples;i++){out[2*i]=x[i];out[2*i+1]=y[i];}
+        }
+        return f->nb_samples;
+    }
     for(int i=0;i<f->nb_samples;i++){
         for(U c=0;c<channels;c++){
             B *p=f->data[planar?c:0];

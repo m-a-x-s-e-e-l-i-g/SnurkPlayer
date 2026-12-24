@@ -92,7 +92,7 @@ class VM:
     def advance(self):
         self.tick+=self.reg(4)
 
-def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None,srt=None,dib=False,clip=True):
+def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None,srt=None,dib=False,clip=True,device_error=0,diagnostics=False):
     out=OUT
     m=VM('SnurkPlayer.exe',delta,out)
     m.put(PATH,wide(r'\MD\Media\Test Clip.'+(extension or ('MP4' if graph is not None or bundled else 'avi'))))
@@ -146,7 +146,7 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         return 21
     def blit():
         height,dc,x,y,w,h,rop=struct.unpack('<7I',m.read(m.reg(29)+16,28))
-        assert dc==20 and w==m.dib_size[0] and 0<h<=m.dib_size[1] and x==y==0 and rop==0xcc0020
+        assert dc==20 and w in (m.dib_size[0],m.dib_size[0]//2) and 0<h<=m.dib_size[1] and x==y==0 and rop==0xcc0020
         log('blits',m.tick)
         if dib=='fail':return 0
         m.size=m.dib_size
@@ -186,6 +186,8 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
             log('captions',(m.tick,text))
         return h
     def open_wave():
+        log("devices",m.reg(5))
+        if device_error and m.reg(5)==0:return device_error
         fmt=m.reg(6)
         m.rate,m.align=struct.unpack_from('<I4xH',m.read(fmt+4,10))
         m.put(m.reg(4),8)
@@ -232,6 +234,10 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         m.put(m.get(m.reg(29)+16),fac)
     def opened():
         name=m.text(m.reg(4))
+        if name.startswith("\\MD\\MAXmade\\logs\\snurk-"):
+            assert name.endswith(".txt") and len(name.rsplit("-",1)[1])==12
+            assert m.reg(5)==0x40000000 and m.get(m.reg(29)+16)==1
+            return 14 if diagnostics else 0xffffffff
         if name==m.text(PATH)[:-3]+'srt':
             return 13 if srt is not None else 0xffffffff
         if name==m.text(PATH):
@@ -255,6 +261,10 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         data=storage[m.book][:m.reg(6)]
         m.put(m.reg(5),data);m.put(m.reg(7),len(data));return 1
     def write():
+        if m.reg(4)==14:
+            data=m.read(m.reg(5),m.reg(6)).decode("ascii")
+            log("reports",{k:int(v) for k,v in (line.split("=") for line in data.splitlines())})
+            m.put(m.reg(7),len(data));return 1
         assert m.reg(4)==12
         data=m.read(m.reg(5),m.reg(6))
         storage[m.book]=data
@@ -315,7 +325,7 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         m.put(m.reg(4),bytes([m.reg(5)&255])*m.reg(6))
         return m.reg(4)
     hooks={0:lambda:PATH,1:opened,2:read,3:seek,4:file_size,
-           5:lambda:closed.append(m.reg(4)) if m.reg(4) not in (12,13) else 1,6:lambda:m.tick,7:m.advance,
+           5:lambda:closed.append(m.reg(4)) if m.reg(4) not in (12,13,14) else 1,6:lambda:m.tick,7:m.advance,
            8:lambda:7,9:lambda:1,10:lambda:9,11:lambda:1,12:peek,13:lambda:0,
            14:lambda:1,15:lambda:7 if focus_until is None or m.tick<focus_until else 0,16:lambda:m.errors.append(m.text(m.reg(5))),
            17:open_wave,18:lambda:0,19:wave,20:lambda:0,21:reset,

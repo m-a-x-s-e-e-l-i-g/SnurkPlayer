@@ -79,3 +79,11 @@ A version tag such as v0.1.0-alpha.1 triggers a tested prerelease. A plain versi
 ## License
 
 GPL-3.0. See [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY.txt). The included codecs have separate patent considerations. No public distribution clearance is claimed.
+
+### MediaNav playback diagnostics
+
+The player opens PCM output 0 first and retries through the CE wave mapper if the format is refused. MediaNav handles its source selection and mute state outside the player. A successful write means the driver accepted the buffer. Only listening on the unit can verify physical output.
+
+After repeated late frames, even-sized native-resolution pictures of at least 320 by 180 use one averaged colour sample per 2 by 2 block on the RGB565 path. Output still covers the same area. Normal resolution returns along with H.264 filtering after recovery.
+
+If the USB drive already has a MAXmade logs directory, closing a movie attempts one small report in `MD\MAXmade\logs\snurk-XXXXXXXX.txt`. A filename collision or a write failure skips the report. It contains counters and timings without media names or content. Device 4294967295 denotes the mapper. The sampled PCM peak is measured before the mixer, and the reported clock position is relative to the last seek. Elapsed time includes pauses and startup. Drawing time includes subtitles and visible controls. No file is written per frame.

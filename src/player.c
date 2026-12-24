@@ -59,6 +59,7 @@ static U readBytes(B *dst,U n){
 #include "media_io.h"
 static void store32(B *,U);
 #include "controls.h"
+#include "stats.h"
 static unsigned long long dropSamples;
 /* Inspect the bitstream as well as both AVI declarations. Only one 8-bit
    baseline frame, with its own Huffman tables and matching dimensions. */
@@ -124,9 +125,13 @@ static U draw(B *image,U bytes){
             if(!sourceH)sourceH=1;
         }
         /* An input event may have hidden the panel while waiting for PTS. */
-        if(surface.rows<sourceH)
-            ff_rgb565(surface.bits,video.width,video.height,video.height);
-        ok=StretchBlt(dc,rect[0],rect[1],w,destH,surface.dc,0,0,video.width,sourceH,0xcc0020);
+        if(surface.rows<sourceH)convertRows(video.height);
+        U sw=video.width;
+        if(surface.preview){
+            sw/=2;sourceH=(sourceH+1)/2;
+        }
+        ok=StretchBlt(dc,rect[0],rect[1],w,destH,surface.dc,0,0,sw,sourceH,0xcc0020);
+        if(ok){stats.dib++;stats.preview+=surface.preview;}
         clipped=ok && ui.visible;
         if(!ok){
             releaseSurface();
@@ -177,8 +182,16 @@ static U submit(U bytes){
     }
     Wave *q=queue+slot;
     q->data=(B*)audio[slot];q->size=bytes;q->flags=0;
-    if(waveOutPrepareHeader(wave,q,sizeof(Wave))){q->data=0;return 0;}
-    if(waveOutWrite(wave,q,sizeof(Wave)))return 0;
+    for(U i=0;i<bytes/2;i+=61){
+        int sample=audio[slot][i];
+        U level=sample<0?-sample:sample;
+        if(level>stats.peak)stats.peak=level;
+    }
+    stats.writeError=waveOutPrepareHeader(wave,q,sizeof(Wave));
+    if(stats.writeError){q->data=0;return 0;}
+    stats.writeError=waveOutWrite(wave,q,sizeof(Wave));
+    if(stats.writeError)return 0;
+    stats.buffers++;stats.bytes+=bytes;
     slot=(slot+1)%24;
     return 1;
 }
@@ -384,7 +397,14 @@ static U play(void){
 static U openWave(void){
     if(!video.hz)return 1;
     WaveFmt fmt={1,video.channels,video.hz,video.hz*2*video.channels,video.channels*2,16,0};
-    return !waveOutOpen(&wave,~0u,&fmt,0,0,0);
+    /* Match the primary PCM output used by MediaNav. Other CE devices
+       may only accept this format through the wave mapper. */
+    stats.device=0;
+    stats.openError=waveOutOpen(&wave,0,&fmt,0,0,0);
+    if(!stats.openError)return 1;
+    wave=0;stats.device=~0u;
+    if(!waveOutOpen(&wave,~0u,&fmt,0,0,0))return 1;
+    wave=0;return 0;
 }
 int entry(void){
     const W *path=(const W*)GetCommandLineW();
@@ -392,6 +412,7 @@ int entry(void){
     U lock=CreateMutexW(0,0,L"SnurkPlayer.WinCE.MIPS");
     if(!lock)return 1;
     if(GetLastError()==183){CloseHandle(lock);return 1;}
+    stats.tick=GetTickCount();
     U ok=0,com=0,high=0,mp4=mp4Path(path),mkv=mkvPath(path),native=0;
     const W *error=mkv?L"Unsupported or incomplete MKV. Try H.264 with AAC-LC or MP3.":mp4?L"Unsupported or incomplete MP4. Use a local AVC or MPEG-4 video.":
                        L"Cannot play this AVI. Try Motion JPEG, PNG or MPEG-1 (I/P) with PCM, G.711, MP2 or MP3 audio.";
@@ -422,7 +443,7 @@ int entry(void){
     if((int)CoInitializeEx(0,0)<0)goto done;
     com=1;
     if((!mp4 || native) && (CoCreateInstance(clsid,0,1,iid,&factory) || !factory))goto done;
-    if(!openWave())goto done;
+    if(!openWave()){error=L"Cannot open the audio output.";goto done;}
     /* A foreground popup yields to the native camera, calls and other apps. */
     window=CreateWindowExW(0,L"STATIC",L"",0x90000104u,0,0,800,480,0,0,0,0);
     if(window){
@@ -490,6 +511,7 @@ done:
     if(factory)Release(factory);
     if(com)CoUninitialize();
     if(file!=~0u)CloseHandle(file);
+    reportPlayback(ok);
     if(!ok)MessageBoxW(0,error,L"SnurkPlayer",0x10);
     CloseHandle(lock);
     return !ok;

@@ -27,7 +27,7 @@ for f in cc-ce configure-ce math-ce; do tr -d '\r' < "$src/$f" > "$f"; done
 chmod +x cc-ce
 bash configure-ce
 bash math-ce
-./cc-ce -I. -c "$src/ffdecode.c" -o ffdecode.o
+./cc-ce -O2 -I. -c "$src/ffdecode.c" -o ffdecode.o
 cp libavcodec/libavcodec.a libavutil/libavutil.a libm-ce.a ffdecode.o config.h config_components.h "$out/"
 # The compiler also caches a runtime for configure probes with different flags.
 # Build a single matching runtime in a clean cache using the actual CE flags.
