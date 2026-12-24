@@ -13,12 +13,12 @@ def main():
                     srt=b'1\n00:00:00,000 --> 00:00:01,500\nControls\n',long_clip=True)
             assert r['frames']==12 and c['times'][0]==0
             assert not any(w==800 and h==480 for _,_,w,h in c.get('clears',[]))
-            assert len(c['measurements'])==1 and len(c['captions'])==12
+            assert len(c['measurements'])==1 and len(c['captions'])==(3 if clip or dib else 12),c['captions']
             assert all(text=='Controls' for _,text in c['captions'])
             if clip:
                 assert len(c['panels'])==2,c['panels']
                 assert c['bottom'][0]>320 and c['bottom'][-1]>320
-                assert all(y==320 for y in c['bottom'][1:-1]),c['bottom']
+                assert all(y==276 for y in c['bottom'][1:-1]),c['bottom']
             if dib:
                 assert len(c['dib'])==1 and c['drop_dc']==[20] and c['drop_obj'].count(21)==1
             return c
@@ -26,8 +26,8 @@ def main():
         fast=play(True)
         assert len(fast['blits'])==12
         transfer=fast['transfer']
-        assert transfer[0]==transfer[-1] and transfer[0][3]==480
-        assert all(t[3]==320 and t[1]<transfer[0][1] for t in transfer[1:-1])
+        assert transfer[0]==transfer[-1] and transfer[0][3]==436
+        assert all(t[3]==276 and t[1]<transfer[0][1] for t in transfer[1:-1])
         def rgb(c):return np.frombuffer(b''.join(c['video']),'u1').astype('i2')
         w,h=fast['size']
         actual=rgb(fast).reshape(12,h,w,3)
@@ -47,6 +47,26 @@ def main():
             assert len(failed['blits'])==1 and failed['video']==ref['video']
             no_clip=play(False,False)
             assert len(no_clip['panels'])>10
+    # The CC button switches subtitle tracks independently of audio.
+    def cue(text):return ('1\n00:00:00,000 --> 00:00:02,000\n'+text+'\n').encode()
+    sides={'Other.en.srt':cue('Wrong'), 'Test Clip.!.srt':cue('Wrong'),
+           'Test Clip.fr.srt':b'invalid'*8, 'Test Clip.nl.srt':cue('Hallo'),
+           'Test Clip.en.srt':cue('Hello')}
+    path=fixture('language.mp4',rate='10',size='160x96',seconds='1.5',a=None)
+    c,_=run(path,dib=True,long_clip=True,sidecars=sides,events=[
+        (90,513,400,200),(390,513,50,440),(790,513,50,440),(1090,513,50,440)])
+    assert [s for _,s in c['captions']]==['Hallo','Hallo','Hello','Hallo'],c['captions']
+    assert [h for t,h in zip(c['times'],c['bottom']) if 800<=t<1100]==[320]*3
+    c,_=run(path,dib=True,long_clip=True,srt=cue('Default'),sidecars=sides,
+            events=[(50,513,400,200),(390,513,50,440),(790,513,50,440)])
+    assert [s for _,s in c['captions']]==['Default','Default','Hallo','Hello']
+    rows.append(dict(file=path.name,changes=c['captions']))
+    # A 100 ms gap would expose the underlying picture for one frame.
+    c,_=run(path,dib=True,long_clip=True,srt=(
+        b'1\n00:00:00,000 --> 00:00:00,500\nOne\n\n'
+        b'2\n00:00:00,600 --> 00:00:01,000\nTwo\n'))
+    assert [s for _,s in c['captions']]==['One','Two']
+    assert c['bottom']==[436]*10+[480]*5,c['bottom']
     # Exercise small moving areas inside a static surround. Apply exactly
     # the reported blit rectangles to a retained buffer and compare it to
     # both the DIB and the independent full RGB conversion.
@@ -71,7 +91,7 @@ def main():
     # or vice versa. Both transitions must transfer the whole new image.
     path=fixture('switch.mp4',rate='10',size='64x48',seconds='2.5',a=None,
                  extra=['-vf','pad=320:192:128:72:black','-g','5'])
-    fast,_=run(path,dib=True,long_clip=True,diagnostics=True,
+    fast,_=run(path,dib='lowmem',long_clip=True,diagnostics=True,
                draw_ms=lambda t:260 if t<600 else 0)
     scales=[]
     for rect,image in zip(fast['regions'],fast['video'],strict=True):
@@ -87,6 +107,21 @@ def main():
         assert np.array_equal(screen,full)
     assert scales==[5,10,5],scales
     rows.append(dict(file=path.name,scales=scales))
+    # Simulate the slow CE scaler measured on a head unit. Check both
+    # direct 2x expansion and irregular ratios against the real input DIB.
+    for width,height in [(160,96),(400,240),(240,144)]:
+        path=fixture('native.mp4',rate='8',size=f'{width}x{height}',seconds='0.875',a=None)
+        c,r=run(path,dib=True,long_clip=True,diagnostics=True,draw_ms=60)
+        assert c['dib']==[(width,height),(800,480)] and c['drop_obj'].count(22)==1
+        assert c['reports'][0]['scaled']==4
+        for rect,raw,out in zip(c['regions'][3:],c['original'],c['video'][3:],strict=True):
+            x,y,w,h,dx,dy,dw,dh=rect
+            assert rect[:4]==rect[4:]
+            original=np.frombuffer(raw,'u1').reshape(height,width,3)
+            expected=original[np.arange(y,y+h)*height//480][:,np.arange(x,x+w)*width//800]
+            screen=np.frombuffer(out,'u1').reshape(480,800,3)
+            assert np.array_equal(screen[y:y+h,x:x+w],expected)
+        rows.append(dict(file=path.name,width=width,scaled=4))
     large=fixture('scale.mp4',a=None,size='1280x720',rate='10',seconds='0.2')
     c,r=run(large,dib=True,long_clip=True)
     assert c['dib']==[(800,450)] and r['frames']==2

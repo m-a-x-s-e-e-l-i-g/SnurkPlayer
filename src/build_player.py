@@ -150,7 +150,7 @@ def linked_to_pe(raw, groups, sparse=False):
 def player(OUT,bundled=False):
     raw=link('player','ENTRY(entry)\nSECTIONS { . = 0x11000; .text : { *(.text*) } . = ALIGN(4096); .rdata : { *(.rodata*) } . = ALIGN(4096); .data : { *(.data*) *(.sdata*) } . = ALIGN(4096); .bss : { *(.bss*) *(.sbss*) *(COMMON) }',OUT,bundled)
     groups=[['coredll.dll', 0, [1231, 168, 170, 173, 172, 553, 535, 496, 246, 265, 262, 263, 864, 859, 702, 701, 858, 399, 385, 387, 386, 390, 384, 826, 555, 516]], ['ole32.dll', 26, [8, 3, 15]], ['coredll.dll', 29, [1044, 1046, 1047, 1041]]]
-    if bundled:groups[-1][2].extend([1018,1054,6,653,729,1147,1403,1404,1405,392,388,389,171,176,175,708,709,938,166,895,912,945,921,923,924,517,90,910,911,905,975,908,907])
+    if bundled:groups[-1][2].extend([1018,1054,6,653,729,1147,1403,1404,1405,392,388,389,171,176,175,708,709,938,166,895,912,945,921,923,924,517,90,910,911,905,975,908,907,167,181,180])
     out,info=linked_to_pe(raw,groups,bundled)
     p=pefile.PE(data=out)
     b=bytearray(out)

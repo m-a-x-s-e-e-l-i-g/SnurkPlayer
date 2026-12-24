@@ -8,7 +8,8 @@
 typedef struct {U start,end,at,len;} Cue;
 static struct {
     B *data;Cue *cues;
-    U count,enabled,font,last;
+    U count,enabled,font,last,tracks,index,painted,top,bottom;
+    char tag[8][9];
     int height;
     W line[385];
 } subs;
@@ -25,23 +26,67 @@ static U endLine(const B *s,U n,U i){
     while(i<n && s[i]!='\n')i++;
     return i;
 }
-static void loadSubs(const W *path){
+/* CE WIN32_FIND_DATA has a 40-byte prefix, including the object ID.
+   Only suffixes from the same directory and exact movie stem are accepted. */
+#define FindFirstFileW ((U(*)(const W*,void*))imports[66])
+#define FindNextFileW ((U(*)(U,void*))imports[67])
+#define FindClose ((U(*)(U))imports[68])
+static W lowerSub(W c){return c>='A' && c<='Z'?c+32:c;}
+static void discoverSubs(const W *path){
+    struct {U attr,time[6],high,low,oid;W name[264];} item;
+    W mask[260];U n=0,base=0;
+    while(path[n] && n<259){
+        mask[n]=path[n];if(path[n]=='\\')base=n+1;n++;
+    }
+    if(n<5 || n+2>=260)return;
+    n-=3;
+    mask[n]='*';mask[n+1]='.';mask[n+2]='s';mask[n+3]='r';mask[n+4]='t';mask[n+5]=0;
+    U handle=FindFirstFileW(mask,&item);
+    if(handle==~0u)return;
+    U stem=n-base;
+    for(U tries=0;tries<128 && subs.tracks<8;tries++){
+        if(tries && !FindNextFileW(handle,&item))break;
+        if((item.attr&16) || item.high || item.low>512*1024 || item.low<27)continue;
+        U i=0;
+        while(i<stem && lowerSub(item.name[i])==lowerSub(path[base+i]))i++;
+        if(i!=stem)continue;
+        W *tag=item.name+stem;
+        U k=0;
+        while(k<8 && tag[k] && tag[k]!='.'){
+            W c=lowerSub(tag[k]);
+            if(!((c>='a' && c<='z') || (k>=2 && (c=='-' || (c>='0' && c<='9')))))break;
+            k++;
+        }
+        if(k<2 || n+k+4>=260 || tag[k]!='.' || lowerSub(tag[k+1])!='s' ||
+           lowerSub(tag[k+2])!='r' || lowerSub(tag[k+3])!='t' || tag[k+4])continue;
+        char *out=subs.tag[subs.tracks++];
+        for(i=0;i<k;i++)out[i]=(char)tag[i];
+        out[k]=0;
+    }
+    FindClose(handle);
+}
+static U readSub(const W *path,U index){
     W name[260];U n=0;
     while(path[n]){name[n]=path[n];n++;}
-    name[n-3]='s';name[n-2]='r';name[n-1]='t';name[n]=0;
+    n-=3;
+    if(subs.tag[index][0]){
+        for(U i=0;subs.tag[index][i];i++)name[n++]=subs.tag[index][i];
+        name[n++]='.';
+    }
+    name[n++]='s';name[n++]='r';name[n++]='t';name[n]=0;
     U f=CreateFileW(name,0x80000000u,1,0,3,0x80,0);
-    if(f==~0u)return;
+    if(f==~0u)return 0;
     U hi=0,got=0;
     n=GetFileSize(f,&hi);
     if(!hi && n>=27 && n<=512*1024)subs.data=((B*(*)(U))imports[32])(n);
     B *s=subs.data;
     U ok=s && ReadFile(f,s,n,&got,0) && got==n;
     CloseHandle(f);
-    if(!ok)return;
+    if(!ok)return 0;
     U capacity=n/27+1;
     if(capacity>8192)capacity=8192;
     subs.cues=((Cue*(*)(U))imports[32])(capacity*sizeof(Cue));
-    if(!subs.cues)return;
+    if(!subs.cues)return 0;
     U i=s[0]==239 && s[1]==187 && s[2]==191?3:0;
     while(i<n && subs.count<capacity){
         U a=i,e=endLine(s,n,i),from,to;
@@ -62,8 +107,33 @@ static void loadSubs(const W *path){
         }
         if(last>begin)subs.cues[subs.count++]=(Cue){from,to,begin,last-begin};
     }
-    if(!subs.count)return;
-    subs.enabled=1;
+    return subs.count>0;
+}
+static void freeSubs(void){
+    if(subs.cues)((void(*)(void*))imports[33])(subs.cues);
+    if(subs.data)((void(*)(void*))imports[33])(subs.data);
+    subs.data=0;subs.cues=0;subs.count=subs.enabled=subs.last=subs.painted=0;
+}
+/* Only the current file occupies memory. Skip missing or invalid tracks. */
+static void selectSub(const W *path,U index){
+    freeSubs();
+    for(;index<subs.tracks;index++){
+        if(readSub(path,index)){
+            subs.index=index;subs.enabled=1;return;
+        }
+        freeSubs();
+    }
+}
+static void loadSubs(const W *path){
+    subs.tracks=1; /* plain .srt first, even on filesystems without wildcards */
+    discoverSubs(path);
+    selectSub(path,0);
+    if(!subs.enabled){subs.tracks=0;return;}
+    if(subs.index){
+        for(U i=subs.index;i<subs.tracks;i++)
+            for(U j=0;j<9;j++)subs.tag[i-subs.index][j]=subs.tag[i][j];
+        subs.tracks-=subs.index;subs.index=0;
+    }
     struct {int height,width,angle,orientation,weight; B flags[8]; W face[32];}
         spec={-29,0,0,0,700,{0,0,0,1},{0}};
     subs.font=CreateFontIndirectW(&spec);
@@ -96,35 +166,43 @@ static void decodeCue(const Cue *c){
     }
     subs.line[j]=0;
 }
-static void subtitles(U dc,U ms,U controls,const U *area){
-    if(!subs.enabled)return;
+/* Reserve the caption band while the cue is visible. Video must never
+   erase the text before we paint the next frame. */
+static U captionTop(U dc,U ms,U controls,const U *area){
+    U bottom=controls && area[3]>320?320:area[3];
+    if(!subs.enabled || bottom<area[1]+48 || area[2]-area[0]<64)return bottom;
     U lo=0,hi=subs.count;
     while(lo<hi){
         U mid=(lo+hi)/2;
         if(subs.cues[mid].start<=ms)lo=mid+1;else hi=mid;
     }
-    if(!lo || ms>=subs.cues[lo-1].end)return;
-    if(subs.last!=lo){decodeCue(subs.cues+lo-1);subs.last=lo;subs.height=0;}
-    int bottom=controls && area[3]>315?315:(int)area[3]-10;
-    if(bottom<(int)area[1]+32 || area[2]-area[0]<64)return;
-    U old=subs.font?SelectObject(dc,subs.font):0;
-    U mode=SetBkMode(dc,1),color=SetTextColor(dc,0);
-    int l=area[0]+12,r=area[2]-12,measure[]={l,0,r,0};
-    U style=1|0x10|0x800; /* centred, word wrap, literal ampersands */
-    if(!subs.height){
-        DrawTextW(dc,subs.line,-1,measure,style|0x400);
+    if(!lo)return bottom;
+    /* Bridge tiny authoring gaps so the picture does not flash through
+       the band for a single frame between consecutive lines. */
+    U end=subs.cues[lo-1].end;
+    if(ms>=end && (lo==subs.count || subs.cues[lo].start-end>120))return bottom;
+    if(subs.last!=lo){
+        decodeCue(subs.cues+lo-1);subs.last=lo;
+        U old=subs.font?SelectObject(dc,subs.font):0;
+        int measure[]={area[0]+12,0,area[2]-12,0};
+        DrawTextW(dc,subs.line,-1,measure,1|0x10|0x800|0x400);
+        if(old)SelectObject(dc,old);
         subs.height=measure[3];
+        if(subs.height<1 || subs.height>108)subs.height=96;
     }
-    int h=subs.height;
-    if(h<1 || h>108)h=96;
-    int top=bottom-h;
-    if(top<(int)area[1]+2)top=area[1]+2;
-    for(U i=0;i<5;i++){
-        int dx=i==0?-2:i==1?2:0,dy=i==2?-2:i==3?2:0;
-        int rect[]={l+dx,top+dy,r+dx,bottom+dy};
-        if(i==4)SetTextColor(dc,0xffffff);
-        DrawTextW(dc,subs.line,-1,rect,style);
-    }
+    U h=subs.height+12;
+    return h+area[1]<bottom?bottom-h:area[1]+2;
+}
+static void paintCaption(U dc,const U *area,U top,U bottom,U refresh){
+    if(top==bottom){subs.top=top;subs.bottom=bottom;subs.painted=0;return;}
+    if(!refresh && subs.painted==subs.last && subs.top==top && subs.bottom==bottom)return;
+    subs.top=top;subs.bottom=bottom;
+    U old=subs.font?SelectObject(dc,subs.font):0;
+    U mode=SetBkMode(dc,1),color=SetTextColor(dc,0xffffff);
+    int rect[]={area[0]+12,top+6,area[2]-12,bottom-2};
+    U cleared=((U(*)(U,U,U,U,U,U))imports[50])(dc,area[0],top,area[2]-area[0],bottom-top,0x42);
+    int drawn=DrawTextW(dc,subs.line,-1,rect,1|0x10|0x800);
+    subs.painted=cleared && drawn?subs.last:0;
     SetTextColor(dc,color);SetBkMode(dc,mode);
     if(old)SelectObject(dc,old);
 }

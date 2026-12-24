@@ -97,9 +97,12 @@ static void panelArt(U ms){
     box(12,30,376,3,PLUM);
     box(12,30,width,3,MINT);
     box(8+width,27,8,9,CREAM);
-    if(subs.count){
+    if(subs.tracks){
         button(8,43,35,33,subs.enabled?MINT:PLUM);
-        label(14,52,"CC",2,subs.enabled?INK:CREAM);
+        label(20,48,"CC",1,subs.enabled?INK:CREAM);
+        const char *tag=!subs.enabled?"OFF":subs.tag[subs.index][0]?subs.tag[subs.index]:"ON";
+        U n=0;while(n<5 && tag[n])n++;
+        for(U i=0;i<n;i++)glyph(26+i*6-3*n,62,tag[i],1,subs.enabled?INK:CREAM);
     }
     if(audioCount>1){
         button(48,43,38,33,PLUM);
@@ -107,7 +110,7 @@ static void panelArt(U ms){
         char number[]={'1'+audioIndex,'/','0'+audioCount,0};
         label(58,62,number,1,SUN);
     }
-    if(!subs.count && audioCount<=1)label(22,56,ui.drag?"SEEK":ui.landing?"LOADING":ui.paused?"PAUSED":"PLAYING",1,MINT);
+    if(!subs.tracks && audioCount<=1)label(22,56,ui.drag?"SEEK":ui.landing?"LOADING":ui.paused?"PAUSED":"PLAYING",1,MINT);
     button(92,43,68,33,PLUM);label(109,52,"-10",2,CREAM);
     button(166,43,68,33,SUN);
     if(ui.paused){
@@ -176,8 +179,8 @@ static void pointer(U id,U x,U y){
         if(y<404){
             ui.drag=1;ui.preview=scrub(x);SetCapture(window);
         }else if(x>=666)ui.quit=1;
-        else if(x<92 && subs.count){
-            subs.enabled^=1;ui.clear=1;
+        else if(x<92 && subs.tracks){
+            selectSub(ui.path,subs.enabled?subs.index+1:0);ui.clear=1;
             if(ui.paused)jumpTo(ui.pos);
         }else if(x>=92 && x<178 && audioCount>1){
             audioIndex=(audioIndex+1)%audioCount;

@@ -4,7 +4,17 @@
 
 A standalone video player for Windows CE on little-endian MIPS. The first target is the original MediaNav. The firmware and the USB file browser live in [MAXmade](https://github.com/m-a-x-s-e-e-l-i-g/MediaNav-to-Evolution-Upgrade).
 
-**Experimental. Test while parked or on a bench.** There is no motion interlock. Actual playback speed, sound routing and camera priority need testing on hardware.
+**Experimental. Test while parked or on a bench.** There is no motion interlock. A MAX57 test unit played video with sound. Playback can still stutter, and camera priority has not been verified. Close the player before driving.
+
+## Screenshots
+
+| Subtitles and audio tracks | Paused after seeking | Resume prompt |
+| --- | --- | --- |
+| ![English captions with the Dutch audio track](assets/tracks.png) | ![Paused MP4 with timeline and exit button](assets/pause.png) | ![Restart or resume from 18 seconds](assets/resume.png) |
+
+These 800 × 480 captures use the MIPS executable with emulated Windows CE drawing calls. The subtitle font can differ on your unit. The frame counter belongs to the test clip.
+
+In MAXmade, open **Media → USB → List**, then tap a video. Include a playable MP3 in the same folder so the stock music browser can find it.
 
 ## Launch API 1
 
@@ -18,7 +28,7 @@ Launch SnurkPlayer.exe with one unquoted UTF-16 path as the Windows CE command l
 | Tap the yellow button | Pause or play. Controls stay visible during pause. |
 | Double-tap left or right | Jump back or forward ten seconds. The -10 and +10 buttons do the same. |
 | Tap or drag the timeline | Preview the time, then seek on release. Seeking while paused keeps playback paused. |
-| Tap CC | Hide or show subtitles when a matching SRT file is available. |
+| Tap CC | Cycle through available subtitle files and Off. The label below CC shows the selected language or ON for an unlabelled file. |
 | Tap the language and track number | Cycle through playable MP4 or MKV audio tracks at the current position. This button appears for two or more tracks. |
 | Tap the red X | Close the player and return to the launching application. |
 
@@ -28,11 +38,13 @@ Escape or Back closes the player. Space, Enter or the media play/pause key toggl
 
 Select **Resume** to continue or **Restart** to clear the saved position. Closing the prompt preserves it. SnurkPlayer uses the USB path, file size, modification time and duration to recognize up to 100 videos. It saves the last presented picture every 30 seconds, on pause and on exit, including loss of foreground. It discards positions before 15 seconds and from 95 percent onward. Focus loss ends playback. It never brings itself back over a call or camera view.
 
-The two small alternating files in `\Storage Card3\SnurkPlayer-0.dat` and `\Storage Card3\SnurkPlayer-1.dat` store numeric identifiers and positions. The player writes nothing to USB. If file timestamps or writable storage are unavailable, playback can continue without history. To clear all history, close the player and remove both files.
+The two small alternating files in `\Storage Card3\SnurkPlayer-0.dat` and `\Storage Card3\SnurkPlayer-1.dat` store numeric identifiers and positions. Playback history stays on the unit. Optional diagnostics can write a report to USB. If file timestamps or writable storage are unavailable, playback can continue without history. To clear all history, close the player and remove both files.
 
 ## Subtitles and audio
 
-Place a UTF-8 SubRip file beside the movie with the same base name, such as `Film.mkv` and `Film.srt`. Captions start enabled. The reader accepts a UTF-8 BOM, CRLF or LF and multiline text. It strips simple tags and shows one cue at a time. Use chronological cues and keep the file within 512 KiB and 8,192 cues. Long captions can be clipped. Glyphs depend on the installed CE fonts. Embedded subtitles and language-suffixed sidecars are unsupported.
+Place a UTF-8 SubRip file beside the movie with the same base name, such as `Film.mkv` and `Film.srt`. Captions start enabled. The reader accepts a UTF-8 BOM, CRLF or LF and multiline text. It strips simple tags and shows one cue at a time. Use chronological cues and keep the file within 512 KiB and 8,192 cues. Long captions can be clipped. Glyphs depend on the installed CE fonts. For multiple languages, place `Film.en.srt` and `Film.nl.srt` beside `Film.mkv`. A plain `Film.srt` takes priority, followed by up to seven language files in directory order. CC skips unreadable files. There is no automatic translation or embedded subtitle support.
+
+The player keeps a black strip behind the current caption and refreshes the text when it changes. It holds a line across gaps of up to 120 ms before the next cue. The audio button changes only the soundtrack.
 
 Up to eight compatible audio tracks can be selected. The button shows the three-letter language code when present and the track number, such as ENG 2/2. MKV prefers the first supported default track. MP4 starts on the first supported track. Track changes reopen the decoder and audio device and can briefly interrupt playback. Volume stays with the head unit.
 
@@ -49,6 +61,8 @@ Start with H.264 and stereo AAC-LC at 400x240. MP4 and MKV use the bundled H.264
 ## Display
 
 For decoded MP4, MKV and MPEG-4 AVI pictures the player requests a reusable RGB565 DIB and scales it with StretchBlt. This reduces colour precision to 16 bits. Devices that refuse the surface or the transfer use the original 24-bit CE imaging path. Motion JPEG and PNG continue to use CE imaging.
+
+After three consecutive stretches of at least 45 ms, the player tries to expand the picture in memory and send the driver a 1:1 copy. This costs up to 750 KiB for a second surface. If allocation fails the original scaler stays active. The `scaled` counter in the playback report counts frames using this path.
 
 With the controls visible, the player transfers only the visible picture above screen row 320 and skips colour conversion for the covered part of the DIB. The controls repaint when their content changes, including the elapsed second, seeking, touch input and window paint events. The original panel redraw remains available if the device cannot clip the drawing context.
 
@@ -82,7 +96,7 @@ GPL-3.0. See [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY.txt). The 
 
 ## Rendering and playback diagnostics
 
-The RGB565 renderer compares complete 16 by 2 pixel strips in the decoded YUV planes, including both chroma channels. It reuses the BMP fallback buffer to remember the last converted picture. With stable framing and no subtitles, only a changed rectangle with exact scale boundaries needs to reach the screen. A repaint, seek, change of scale, or panel transition refreshes the visible area. High-motion footage temporarily bypasses comparison. The normal renderer handles unaligned, odd and downscaled input.
+The RGB565 renderer compares complete 16 by 2 pixel strips in the decoded YUV planes, including both chroma channels. It reuses the BMP fallback buffer to remember the last converted picture. With stable framing and an unchanged caption area, only a changed rectangle with exact scale boundaries needs to reach the screen. A repaint, seek, change of scale, or panel transition refreshes the visible area. High-motion footage temporarily bypasses comparison. The normal renderer handles unaligned, odd and downscaled input.
 
 The build generates fixed-point AAC windows and MDCT factors and checks them against the hash of 9,328 values from the original MIPS decoder. Unknown transform sizes and scales retain FFmpeg's calculation. Rebuild the decoder libraries after changing the generator or the FFmpeg configuration.
 

@@ -2,7 +2,7 @@
 #include "avi.h"
 #include "decoders.h"
 #ifdef BUNDLED_MP4
-volatile U imports[67] __attribute__((section(".data")));
+volatile U imports[70] __attribute__((section(".data")));
 #define waveOutGetPosition ((U(*)(U,U*,U))imports[42])
 #else
 volatile U imports[34];
@@ -115,12 +115,16 @@ static U draw(B *image,U bytes){
     if(!dc)return 0;
     int saved=0;
     U clipped=0,ok=0;
+    U bottom=ui.visible && rect[3]>320?320:rect[3];
+    U top=captionTop(dc,ui.pos,ui.visible,rect);
+    U refresh=ui.clear || ui.landing || subs.top!=top || subs.bottom!=bottom;
+    if(refresh)surface.partial=0;
     if(surface.bits){
         /* Keep the native transfer itself out of the panel. This avoids
            scaling the bottom third even on drivers that clip after scaling. */
         U destH=h,sourceH=video.height;
-        if(ui.visible && rect[3]>320){
-            destH=320-rect[1];
+        if(top<rect[3]){
+            destH=top-rect[1];
             sourceH=(destH*video.height+h/2)/h;
             if(!sourceH)sourceH=1;
         }
@@ -140,8 +144,9 @@ static U draw(B *image,U bytes){
     }
     if(!ok){
         /* The imaging factory scales a whole bitmap. Clip its target DC. */
-        saved=ui.visible?SaveDC(dc):0;
-        clipped=saved && IntersectClipRect(dc,0,0,800,320)>0;
+        saved=(ui.visible || top<bottom)?SaveDC(dc):0;
+        clipped=saved && IntersectClipRect(dc,0,0,800,top)>0;
+        if(!clipped)refresh=1;
         U img=0;
         if(!FromBuffer(factory)(factory,image,bytes,0,&img) && img){
             ok=!Draw(img)(img,dc,rect,0);
@@ -149,8 +154,8 @@ static U draw(B *image,U bytes){
         }
     }
     if(ui.clear){margins(dc,rect,ui.visible?320:480);ui.clear=0;}
-    if(ok)subtitles(dc,ui.pos,ui.visible,rect);
     if(saved)RestoreDC(dc,saved);
+    if(ok)paintCaption(dc,rect,top,bottom,refresh);
     ReleaseDC(window,dc);
     if(ui.landing){
         ui.landing=0;ui.lastTouch=GetTickCount();ui.dirty=1;
@@ -498,6 +503,7 @@ done:
     if(ui.drag)ReleaseCapture();
     releaseSurface();
     dropPanel();
+    freeSubs();
     if(subs.font)DeleteObject(subs.font);
 #ifdef BUNDLED_MP4
     if(native || mpeg4Avi(video.codec))ff_close();

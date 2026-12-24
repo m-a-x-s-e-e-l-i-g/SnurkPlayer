@@ -92,7 +92,7 @@ class VM:
     def advance(self):
         self.tick+=self.reg(4)
 
-def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None,srt=None,dib=False,clip=True,device_error=0,diagnostics=False):
+def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=False,extension=None,clock=None,draw_ms=0,long_clip=False,events=(),storage=None,mtime=1,focus_until=None,readonly=False,disconnect=None,srt=None,sidecars=None,dib=False,clip=True,device_error=0,diagnostics=False):
     out=OUT
     m=VM('SnurkPlayer.exe',delta,out)
     m.put(PATH,wide(r'\MD\Media\Test Clip.'+(extension or ('MP4' if graph is not None or bundled else 'avi'))))
@@ -139,11 +139,14 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         size,w,h,format_,mode,*fields=struct.unpack('<13I',info)
         assert size==40 and format_==0x100001 and mode==3 and fields[-3:]==[0xf800,0x7e0,0x1f]
         log('dib', (w,h))
+        if hasattr(m,'buffer'):
+            if dib=='lowmem':return 0
+            m.original=(m.buffer,m.stride,m.dib_size)
         m.dib_size=w,h
         m.stride=(2*w+3)&~3
         m.buffer=allocate(m.stride*h)
         m.put(m.reg(7),m.buffer)
-        return 21
+        return 22 if hasattr(m,'original') else 21
     def blit():
         height,dc,x,y,w,h,rop=struct.unpack('<7I',m.read(m.reg(29)+16,28))
         assert dc==20 and w>0 and h>0 and x+w<=m.dib_size[0] and y+h<=m.dib_size[1] and rop==0xcc0020
@@ -156,12 +159,16 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         if capture is not None:
             im=Image.frombytes('RGB',m.size,m.read(m.buffer,m.stride*m.dib_size[1]),'raw','BGR;16',m.stride,-1)
             log('video',im.tobytes())
+            if hasattr(m,'original'):
+                buf,stride,sz=m.original
+                raw=Image.frombytes('RGB',sz,m.read(buf,stride*sz[1]),'raw','BGR;16',stride,-1)
+                log('original',raw.tobytes())
         video_frame((m.reg(5),m.reg(6),m.reg(5)+m.reg(7),m.reg(6)+height))
         return 1
     def intersect():
         assert m.reg(4)==9 and m.reg(5)==m.reg(6)==0 and m.reg(7)==800
         m.clip=m.get(m.reg(29)+16)
-        assert m.clip==320
+        assert 0<m.clip<=480
         return 2
     def restore():
         m.clip=480
@@ -234,14 +241,31 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
             return mock_graph(m,graph)
         assert m.read(m.reg(4),16)==bytes.fromhex('a8bd7a322b07d3119d7b0000f81ef32e')
         m.put(m.get(m.reg(29)+16),fac)
+    plain=srt
+    entries=iter((sidecars or {}).items())
+    def find(first=False):
+        if first:
+            assert m.text(m.reg(4))==m.text(PATH)[:-3]+'*.srt'
+        else:assert m.reg(4)==15
+        row=next(entries,None)
+        if not row:return 0xffffffff if first else 0
+        name,content=row
+        m.put(m.reg(5),struct.pack('<10I',*([0]*8),len(content),0)+wide(name))
+        return 15 if first else 1
     def opened():
+        nonlocal srt
         name=m.text(m.reg(4))
         if name.startswith("\\MD\\MAXmade\\logs\\snurk-"):
             assert name.endswith(".txt") and len(name.rsplit("-",1)[1])==12
             assert m.reg(5)==0x40000000 and m.get(m.reg(29)+16)==1
             return 14 if diagnostics else 0xffffffff
         if name==m.text(PATH)[:-3]+'srt':
+            srt=plain
             return 13 if srt is not None else 0xffffffff
+        if sidecars and name.rsplit(chr(92),1)[-1] in sidecars:
+            srt=sidecars[name.rsplit(chr(92),1)[-1]]
+            log('loaded',name)
+            return 13
         if name==m.text(PATH):
             assert m.reg(5)==0x80000000
             return 6
@@ -341,6 +365,7 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
                       52:lambda:18,53:lambda:log('drop_obj',m.reg(4)) or 1,54:draw_text,55:lambda:19,56:lambda:2,
                       57:lambda:setattr(m,'color',m.reg(5)) or 0,58:lambda:setattr(m,"last_error",m.reg(4)),
                       51:lambda:0x80 if disconnect is None or m.tick<disconnect else 0xffffffff})
+        hooks.update({66:lambda:find(True),67:find,68:lambda:1})
         hooks[37]=timecode
         for i in range(38,42):hooks[i]=unexpected
     symbols=json.loads((out/'player.json').read_text())['symbols']

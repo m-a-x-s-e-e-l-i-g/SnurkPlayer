@@ -2,7 +2,7 @@
    diagnostic drives with an existing MAXmade logs directory. No media paths. */
 static struct {
     U tick,device,openError,writeError,buffers,bytes,peak,position,clockReads;
-    U decoded,displayed,preview,dib,partial,convertMs,drawMs,decodeMs,audioMs;
+    U decoded,displayed,preview,dib,partial,scaled,convertMs,drawMs,decodeMs,audioMs;
     unsigned long long savedPixels;
 } stats;
 static char *metricNumber(char *p,unsigned long long x){
@@ -28,6 +28,7 @@ static void reportPlayback(U ok){
     METRIC("position_ms",stats.position);METRIC("clock_reads",stats.clockReads);
     METRIC("decoded",stats.decoded);METRIC("displayed",stats.displayed);
     METRIC("preview",stats.preview);METRIC("dib",stats.dib);
+    METRIC("scaled",stats.scaled);
     METRIC("partial",stats.partial);METRIC("saved_pixels",stats.savedPixels);
     METRIC("video_decode_ms",stats.decodeMs);METRIC("audio_work_ms",stats.audioMs);
     METRIC("convert_ms",stats.convertMs);METRIC("draw_ms",stats.drawMs);
