@@ -220,7 +220,7 @@ static U active(void){
             }else if(m.id==0x201 || m.id==0x202 || (m.id==0x200 && ui.drag))
                 pointer(m.id,(short)m.l,(short)(m.l>>16));
             else if(m.id==0x215 || m.id==0x1f)ui.drag=0;
-            else {DispatchMessageW(&m);if(m.id==15)ui.dirty=1;}
+            else {DispatchMessageW(&m);if(m.id==15){ui.dirty=1;ui.clear=1;}}
         }
         if(ui.quit || ui.jump)return 0;
         U now=GetTickCount();

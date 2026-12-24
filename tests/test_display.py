@@ -47,6 +47,46 @@ def main():
             assert len(failed['blits'])==1 and failed['video']==ref['video']
             no_clip=play(False,False)
             assert len(no_clip['panels'])>10
+    # Exercise small moving areas inside a static surround. Apply exactly
+    # the reported blit rectangles to a retained buffer and compare it to
+    # both the DIB and the independent full RGB conversion.
+    path=fixture('inset.mp4',rate='10',size='64x48',seconds='1',a=None,
+                 extra=['-vf','pad=160:96:48:24:black','-g','10'])
+    base,_=run(path,dib=False,long_clip=True)
+    fast,_=run(path,dib=True,long_clip=True,diagnostics=True,events=[(350,15,0,0)])
+    screen=np.zeros((96,160,3),dtype='u1')
+    report,=fast['reports']
+    assert report['partial'] and report['saved_pixels']>0
+    assert len(fast['regions'])==len(base['video'])==10
+    for i,(rect,image,reference) in enumerate(zip(fast['regions'],fast['video'],base['video'])):
+        x,y,w,h,dx,dy,dw,dh=rect
+        assert (dx,dy,dw,dh)==(5*x,5*y,5*w,5*h)
+        if i in (0,4):assert (w,h)==(160,96)
+        full=np.frombuffer(image,'u1').reshape(screen.shape)
+        screen[y:y+h,x:x+w]=full[y:y+h,x:x+w]
+        assert np.array_equal(screen,full)
+        assert np.max(np.abs(screen.astype('i2')-np.frombuffer(reference,'u1').reshape(screen.shape)))<=10
+    rows.append(dict(file=path.name,partial=report['partial'],saved_pixels=report['saved_pixels']))
+    # A cached full-sized DIB cannot seed the half-sized representation
+    # or vice versa. Both transitions must transfer the whole new image.
+    path=fixture('switch.mp4',rate='10',size='64x48',seconds='2.5',a=None,
+                 extra=['-vf','pad=320:192:128:72:black','-g','5'])
+    fast,_=run(path,dib=True,long_clip=True,diagnostics=True,
+               draw_ms=lambda t:260 if t<600 else 0)
+    scales=[]
+    for rect,image in zip(fast['regions'],fast['video'],strict=True):
+        x,y,w,h,dx,dy,dw,dh=rect
+        scale=dw*2//w
+        assert scale in (5,10) and (dx*2,dy*2,dw*2,dh*2)==(scale*x,scale*y,scale*w,scale*h)
+        if not scales or scale!=scales[-1]:
+            assert (x,y,dw,dh)==(0,0,800,480)
+            scales.append(scale)
+            screen=np.zeros((960//scale,1600//scale,3),dtype='u1')
+        full=np.frombuffer(image,'u1').reshape(192,320,3)[:960//scale,:1600//scale]
+        screen[y:y+h,x:x+w]=full[y:y+h,x:x+w]
+        assert np.array_equal(screen,full)
+    assert scales==[5,10,5],scales
+    rows.append(dict(file=path.name,scales=scales))
     large=fixture('scale.mp4',a=None,size='1280x720',rate='10',seconds='0.2')
     c,r=run(large,dib=True,long_clip=True)
     assert c['dib']==[(800,450)] and r['frames']==2

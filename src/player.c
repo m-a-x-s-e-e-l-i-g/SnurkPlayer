@@ -125,12 +125,12 @@ static U draw(B *image,U bytes){
             if(!sourceH)sourceH=1;
         }
         /* An input event may have hidden the panel while waiting for PTS. */
-        if(surface.rows<sourceH)convertRows(video.height);
+        if(surface.rows<sourceH){surface.partial=0;convertRows(video.height);}
         U sw=video.width;
         if(surface.preview){
             sw/=2;sourceH=(sourceH+1)/2;
         }
-        ok=StretchBlt(dc,rect[0],rect[1],w,destH,surface.dc,0,0,sw,sourceH,0xcc0020);
+        ok=transferSurface(dc,rect,w,destH,sw,sourceH);
         if(ok){stats.dib++;stats.preview+=surface.preview;}
         clipped=ok && ui.visible;
         if(!ok){

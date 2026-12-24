@@ -6,4 +6,8 @@ sed -Ei 's/^#define HAVE_(GETHRTIME|SYSCTL|SCHED_GETAFFINITY|GETAUXVAL|SYSCONF|G
 # No selected decoder needs FFTs above 16384. Remove their tables, functions
 # and dispatch entries together from this disposable FFmpeg source tree.
 sed -Ei '/(SR_TABLE\(|^DECL_SR_CODELET\(|ff_tx_fft)(32768|65536|131072|262144|524288|1048576|2097152)(\)|,|_ns)/d' libavutil/tx_template.c
+# Use FFmpeg's specialized 8-bit H.264 macroblock and deblocking
+# paths. Keep compact mode elsewhere to avoid CE formatting overhead.
+sed -i 's/CONFIG_SMALL || sl->is_complex/sl->is_complex/' libavcodec/h264_mb.c
+sed -i 's/^#if CONFIG_SMALL$/#if 0/' libavcodec/h264_loopfilter.c
 make -j8 libavcodec/libavcodec.a libavutil/libavutil.a

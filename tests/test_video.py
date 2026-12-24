@@ -146,7 +146,9 @@ def playback(data,delta,*,stop=False,fail=False,capture=None,graph=None,bundled=
         return 21
     def blit():
         height,dc,x,y,w,h,rop=struct.unpack('<7I',m.read(m.reg(29)+16,28))
-        assert dc==20 and w in (m.dib_size[0],m.dib_size[0]//2) and 0<h<=m.dib_size[1] and x==y==0 and rop==0xcc0020
+        assert dc==20 and w>0 and h>0 and x+w<=m.dib_size[0] and y+h<=m.dib_size[1] and rop==0xcc0020
+        assert m.reg(5)+m.reg(7)<=800 and m.reg(6)+height<=480
+        log('regions',(x,y,w,h,m.reg(5),m.reg(6),m.reg(7),height))
         log('blits',m.tick)
         if dib=='fail':return 0
         m.size=m.dib_size

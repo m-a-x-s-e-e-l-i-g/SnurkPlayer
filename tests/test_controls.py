@@ -74,7 +74,7 @@ def main():
     c,r=exercise(path,[(60,DOWN,560,270),(120,DOWN,400,200),
                        (175,DOWN,773,382),(240,UP,773,382)],storage=snap.copy())
     assert c['writes'][-1][1]==0
-    for name,codec in [('jpeg.avi','mjpeg'),('xvid.avi','mpeg4')]:
+    for name,codec in [('jpeg.avi','mjpeg'),('controls-xvid.avi','mpeg4')]:
         av=fixture(name,v=codec,a=None,rate='2',size='64x48',seconds='40',
                    extra=['-pix_fmt','yuvj420p'] if codec=='mjpeg' else ['-vtag','XVID','-g','6'])
         c,r=exercise(av,drag+[close],storage={})

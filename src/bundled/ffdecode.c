@@ -149,6 +149,76 @@ void ff_preview565(void *out,U width,U height,U rows){
         }
     }
 }
+/* Compare aligned 16x2 strips, including both chroma planes. The
+   regular BMP fallback buffer is idle while the DIB is in use. Its
+   pixel space is more than twice the size needed for this snapshot.
+   The cache describes presented pictures, not reference or skipped ones. */
+typedef unsigned Word __attribute__((may_alias));
+static inline int sameStrip(const Word *old,const Word *a,const Word *b,
+                            const Word *u,const Word *v){
+    return !( (old[0]^a[0]) | (old[1]^a[1]) | (old[2]^a[2]) | (old[3]^a[3])
+            | (old[4]^b[0]) | (old[5]^b[1]) | (old[6]^b[2]) | (old[7]^b[3])
+            | (old[8]^u[0]) | (old[9]^u[1]) | (old[10]^v[0]) | (old[11]^v[1]) );
+}
+static inline void saveStrip(Word *old,const Word *a,const Word *b,
+                             const Word *u,const Word *v){
+    old[0]=a[0];old[1]=a[1];old[2]=a[2];old[3]=a[3];
+    old[4]=b[0];old[5]=b[1];old[6]=b[2];old[7]=b[3];
+    old[8]=u[0];old[9]=u[1];old[10]=v[0];old[11]=v[1];
+}
+static inline __attribute__((always_inline)) void pair565(U *dst,U pitch,const B *a,const B *d,int u,int v){
+    const unsigned short *r=r565+rv[v],*b=b565+bu[u];
+    const unsigned short *g=g565+384+((gu[u]+gv[v])>>8);
+    if(a[0]==a[1] && d[0]==d[1] && a[0]==d[0]){
+        U z=pixel565(a[0],r,g,b);
+        *dst=*(dst-pitch)=z|(z<<16);
+        return;
+    }
+    *dst=pixel565(a[0],r,g,b)|(pixel565(a[1],r,g,b)<<16);
+    *(dst-pitch)=pixel565(d[0],r,g,b)|(pixel565(d[1],r,g,b)<<16);
+}
+/* Returns zero when the usual scaler is required. Otherwise returns
+   one plus the number of changed strips. Bounds use source coordinates. */
+U ff_update565(void *out,U width,U height,U rows,void *snapshot,U previous,U *box,U preview){
+    AVFrame *f=decoded[0];
+    if((width&15) || (height&1) || (rows&1) || width!=(U)f->width || height!=(U)f->height ||
+       (((U)snapshot|(U)f->data[0]|(U)f->data[1]|(U)f->data[2]|
+           f->linesize[0]|f->linesize[1]|f->linesize[2])&3))return 0;
+    U oldMatrix=matrix;
+    tables565(f);
+    if(matrix!=oldMatrix)previous=0;
+    U left=width,right=0,top=rows,bottom=0,pitch=width/2,changed=0;
+    Word *old=snapshot;
+    for(U y=0;y<rows;y+=2){
+        U *dst=(U*)out+pitch*(height-y-1);
+        const B *a=f->data[0]+y*f->linesize[0],*d=a+f->linesize[0];
+        const B *cb=f->data[1]+(y/2)*f->linesize[1];
+        const B *cr=f->data[2]+(y/2)*f->linesize[2];
+        for(U x=0;x<width;x+=16,old+=12){
+            const Word *p=(const Word*)(a+x),*q=(const Word*)(d+x);
+            const Word *u=(const Word*)(cb+x/2),*v=(const Word*)(cr+x/2);
+            if(y<previous && sameStrip(old,p,q,u,v))continue;
+            saveStrip(old,p,q,u,v);
+            changed++;
+            if(x<left)left=x;
+            if(x+16>right)right=x+16;
+            if(y<top)top=y;
+            bottom=y+2;
+            if(preview){
+                unsigned short *line=(unsigned short*)out+width*(height-1-y/2);
+                for(U j=x;j<x+16;j+=2){
+                    U l=(a[j]+a[j+1]+d[j]+d[j+1]+2)>>2;
+                    int u=cb[j/2],v=cr[j/2];
+                    line[j/2]=pixel565(l,r565+rv[v],g565+384+((gu[u]+gv[v])>>8),b565+bu[u]);
+                }
+            }else{
+                for(U j=x;j<x+16;j+=2)pair565(dst+j/2,pitch,a+j,d+j,cb[j/2],cr[j/2]);
+            }
+        }
+    }
+    box[0]=left;box[1]=top;box[2]=right;box[3]=bottom;
+    return changed+1;
+}
 void ff_rgb565(void *out,U width,U height,U rows){
     AVFrame *f=decoded[0];
     tables565(f);
@@ -161,17 +231,7 @@ void ff_rgb565(void *out,U width,U height,U rows){
             const B *cb=f->data[1]+(y/2)*f->linesize[1];
             const B *cr=f->data[2]+(y/2)*f->linesize[2];
             for(U x=0;x<pitch;x++,a+=2,d+=2){
-                int u=cb[x],v=cr[x];
-                const unsigned short *r=r565+rv[v],*b=b565+bu[u];
-                const unsigned short *g=g565+384+((gu[u]+gv[v])>>8);
-                /* Flat 2x2 blocks are common in animation and titles. */
-                if(a[0]==a[1] && d[0]==d[1] && a[0]==d[0]){
-                    U z=pixel565(a[0],r,g,b);
-                    dst[x]=(dst-pitch)[x]=z|(z<<16);
-                    continue;
-                }
-                dst[x]=pixel565(a[0],r,g,b)|(pixel565(a[1],r,g,b)<<16);
-                (dst-pitch)[x]=pixel565(d[0],r,g,b)|(pixel565(d[1],r,g,b)<<16);
+                pair565(dst+x,pitch,a,d,cb[x],cr[x]);
             }
         }
         return;

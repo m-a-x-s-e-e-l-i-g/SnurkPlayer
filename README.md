@@ -80,10 +80,15 @@ A version tag such as v0.1.0-alpha.1 triggers a tested prerelease. A plain versi
 
 GPL-3.0. See [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY.txt). The included codecs have separate patent considerations. No public distribution clearance is claimed.
 
-### MediaNav playback diagnostics
+## Rendering and playback diagnostics
+
+The RGB565 renderer compares complete 16 by 2 pixel strips in the decoded YUV planes, including both chroma channels. It reuses the BMP fallback buffer to remember the last converted picture. With stable framing and no subtitles, only a changed rectangle with exact scale boundaries needs to reach the screen. A repaint, seek, change of scale, or panel transition refreshes the visible area. High-motion footage temporarily bypasses comparison. The normal renderer handles unaligned, odd and downscaled input.
+
+The build generates fixed-point AAC windows and MDCT factors and checks them against the hash of 9,328 values from the original MIPS decoder. Unknown transform sizes and scales retain FFmpeg's calculation. Rebuild the decoder libraries after changing the generator or the FFmpeg configuration.
+
 
 The player opens PCM output 0 first and retries through the CE wave mapper if the format is refused. MediaNav handles its source selection and mute state outside the player. A successful write means the driver accepted the buffer. Only listening on the unit can verify physical output.
 
 After repeated late frames, even-sized native-resolution pictures of at least 320 by 180 use one averaged colour sample per 2 by 2 block on the RGB565 path. Output still covers the same area. Normal resolution returns along with H.264 filtering after recovery.
 
-If the USB drive already has a MAXmade logs directory, closing a movie attempts one small report in `MD\MAXmade\logs\snurk-XXXXXXXX.txt`. A filename collision or a write failure skips the report. It contains counters and timings without media names or content. Device 4294967295 denotes the mapper. The sampled PCM peak is measured before the mixer, and the reported clock position is relative to the last seek. Elapsed time includes pauses and startup. Drawing time includes subtitles and visible controls. No file is written per frame.
+If the USB drive already has a MAXmade logs directory, closing a movie attempts one small report in `MD\MAXmade\logs\snurk-XXXXXXXX.txt`. A filename collision or a write failure skips the report. It contains counters and timings without media names or content. Device 4294967295 denotes the mapper. The sampled PCM peak is measured before the mixer, and the reported clock position is relative to the last seek. Elapsed time includes pauses and startup. Drawing time includes subtitles and visible controls. The partial counter tracks cropped transfers. saved_pixels estimates the number of destination pixels those transfers avoided. No file is written per frame.

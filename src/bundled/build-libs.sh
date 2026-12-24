@@ -25,6 +25,7 @@ tar -C "$work" -xf ffmpeg-7.1.6.tar.xz
 cd "$work/ffmpeg-7.1.6"
 for f in cc-ce configure-ce math-ce; do tr -d '\r' < "$src/$f" > "$f"; done
 chmod +x cc-ce
+python3 "$src/transform_tables.py"
 bash configure-ce
 bash math-ce
 ./cc-ce -O2 -I. -c "$src/ffdecode.c" -o ffdecode.o
